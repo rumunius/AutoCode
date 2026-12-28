@@ -23,6 +23,7 @@ from autocode_mcp.utils.compiler import (
     run_binary,
     run_binary_with_args,
 )
+from autocode_mcp.utils.platform import get_exe_extension
 
 # 简单的 Hello World 代码
 HELLO_WORLD_CODE = """
@@ -706,7 +707,8 @@ async def test_problem_create_and_solution_build_surface_apple_clang_and_manifes
     # Configure custom compiler in manifest.json and verify SolutionBuildTool forwards it
     m = load_manifest(str(pdir))
     assert m is not None
-    m.compiler = "/opt/homebrew/bin/g++-14"
+    custom_compiler = str(tmp_path / "toolchain" / f"g++-14{get_exe_extension()}")
+    m.compiler = custom_compiler
     save_manifest(str(pdir), m)
 
     captured: dict[str, str] = {}
@@ -724,8 +726,8 @@ async def test_problem_create_and_solution_build_surface_apple_clang_and_manifes
         code="#include <iostream>\nint main(){return 0;}\n",
     )
     assert sol_res.success
-    assert captured["compiler"] == "/opt/homebrew/bin/g++-14"
-    assert sol_res.data["compiler"] == "/opt/homebrew/bin/g++-14"
+    assert captured["compiler"] == custom_compiler
+    assert sol_res.data["compiler"] == custom_compiler
 
 
 @pytest.mark.asyncio
@@ -739,12 +741,12 @@ async def test_compiler_allowlist_negative_cache_and_win_job_float_timeout(monke
     import autocode_mcp.utils.compiler as compiler_module
     from autocode_mcp.tools.solution import SolutionBuildTool
     from autocode_mcp.utils.compiler import detect_compiler_info, validate_compiler_spec
-    from autocode_mcp.utils.platform import get_exe_extension
     from autocode_mcp.utils.win_job import WinJobObject
     from autocode_mcp.workflow.models import AutoCodeManifest
 
     # 1. Valid C++ compilers pass allowlist
-    for ok_comp in ("g++", "g++-14", "clang++", "/opt/homebrew/bin/g++-14", "x86_64-w64-mingw32-g++", "g++.exe"):
+    absolute_compiler = str(tmp_path / "toolchain" / f"g++-14{get_exe_extension()}")
+    for ok_comp in ("g++", "g++-14", "clang++", absolute_compiler, "x86_64-w64-mingw32-g++", "g++.exe"):
         assert validate_compiler_spec(ok_comp) == ok_comp
 
     # 2. Arbitrary executables / relative traversal / control chars rejected

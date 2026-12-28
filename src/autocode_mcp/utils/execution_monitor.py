@@ -9,7 +9,7 @@ from typing import Any
 
 import psutil
 
-from .process import disable_posix_core_dumps, terminate_pid_tree
+from .process import judged_process_options, terminate_pid_tree
 
 
 class DynamicExecutionMonitor:
@@ -369,10 +369,7 @@ class DynamicExecutionMonitor:
         timeout_sec = max(0.1, time_limit_ms / 1000.0)
         max_output_bytes = 10 * 1024 * 1024  # 10MB 输出上限，防止管道填满挂起
 
-        popen_kwargs: dict[str, Any] = {}
-        if sys.platform != "win32":
-            popen_kwargs["start_new_session"] = True
-            popen_kwargs["preexec_fn"] = disable_posix_core_dumps
+        popen_kwargs = judged_process_options()
 
         wall_start = time.perf_counter()
         peak_memory_mb = 0.0
@@ -561,10 +558,7 @@ class DynamicExecutionMonitor:
         abs_cwd = os.path.abspath(cwd) if cwd is not None else None
         abs_in = os.path.abspath(input_file_path) if input_file_path else ""
 
-        popen_kwargs: dict[str, Any] = {}
-        if sys.platform != "win32":
-            popen_kwargs["start_new_session"] = True
-            popen_kwargs["preexec_fn"] = disable_posix_core_dumps
+        popen_kwargs = judged_process_options()
 
         wall_start = time.perf_counter()
         with tempfile.TemporaryDirectory(dir=abs_cwd) as raw_tmp_dir:

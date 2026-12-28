@@ -6,7 +6,7 @@ import subprocess
 import sys
 from typing import Any, cast
 
-from .process import POSIX_KILL_SIGNAL, disable_posix_core_dumps
+from .process import POSIX_KILL_SIGNAL, disable_posix_core_dumps, judged_process_options
 from .ratio_analyzer import normalize_complexity_expression
 
 _resource: Any = None
@@ -96,11 +96,13 @@ class MultiScaleSampler:
             raw_points[-1] = n_max
             return sorted(set(raw_points))
 
-        if norm_comp in cls._EXPONENTIAL_COMPLEXITIES or n_max <= 30:
+        if norm_comp in cls._EXPONENTIAL_COMPLEXITIES:
             count = min(5, n_max)
             start = max(1, n_max - count + 1)
-            points = list(range(start, n_max + 1))
-            return sorted(set(points))
+            return list(range(start, n_max + 1))
+
+        if n_max <= 5:
+            return list(range(1, n_max + 1))
 
         if n_max < 1000:
             ratios = [0.20, 0.40, 0.60, 0.80, 1.00]
@@ -199,10 +201,8 @@ class MultiScaleSampler:
             "encoding": "utf-8",
             "errors": "replace",
             "cwd": abs_cwd,
+            **judged_process_options(_scale_gen_preexec),
         }
-        if sys.platform != "win32":
-            popen_kwargs["start_new_session"] = True
-            popen_kwargs["preexec_fn"] = _scale_gen_preexec
         with open(output_file_path, "w", encoding="utf-8", newline="\n") as out_f:
             proc = subprocess.Popen(resolved_cmd, stdout=out_f, **popen_kwargs)
             try:

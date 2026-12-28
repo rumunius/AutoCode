@@ -28,7 +28,12 @@ from typing import IO, TYPE_CHECKING, Any, Protocol, TypeVar, cast
 from .. import TEMPLATES_DIR
 from .cache import CompileCache
 from .platform import get_exe_extension
-from .process import disable_posix_core_dumps, is_pid_alive, terminate_pid_tree
+from .process import (
+    disable_posix_core_dumps,
+    enable_headless_windows_processes,
+    is_pid_alive,
+    terminate_pid_tree,
+)
 
 _psutil: Any
 try:
@@ -1347,6 +1352,7 @@ async def _run_process(
         stdout_path, stderr_path = out_f.name, err_f.name
 
         if sys.platform == "win32":
+            enable_headless_windows_processes()
             process = await asyncio.create_subprocess_exec(
                 *cmd,
                 stdin=asyncio.subprocess.PIPE,

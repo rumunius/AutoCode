@@ -145,10 +145,11 @@ def test_build_plugin_bundle_agy_layout_drift_extra_and_target_checks(tmp_path):
     stray.unlink()
 
     # Drift detection on modified bundled file
-    orig_rules = (output / "rules" / "AGENTS.md").read_text(encoding="utf-8")
-    (output / "rules" / "AGENTS.md").write_text("tampered\n", encoding="utf-8")
+    bundled_rules = output / "rules" / "AGENTS.md"
+    orig_rules = bundled_rules.read_bytes()
+    bundled_rules.write_bytes(b"tampered\n")
     assert any("bundle drift: rules" in err for err in module.check(output, target="agy"))
-    (output / "rules" / "AGENTS.md").write_text(orig_rules, encoding="utf-8")
+    bundled_rules.write_bytes(orig_rules)
     assert module.check(output, target="agy") == []
 
     # Non-dict provenance JSON must fail cleanly (no AttributeError) and block unsafe rmtree

@@ -33,6 +33,8 @@ def test_compute_scale_points_tiny_boundary() -> None:
     assert pts == [1, 2, 3]
     assert MultiScaleSampler.compute_scale_points(0, "O(n)") == []
     assert MultiScaleSampler.compute_scale_points(1, "O(n)") == [1]
+    assert MultiScaleSampler.compute_scale_points(15, "O(1)") == [3, 6, 9, 12, 15]
+    assert MultiScaleSampler.compute_scale_points(4, "O(n)") == [1, 2, 3, 4]
 
 
 def test_format_generator_command_default() -> None:

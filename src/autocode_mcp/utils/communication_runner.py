@@ -25,7 +25,6 @@ from __future__ import annotations
 import asyncio
 import os
 import re
-import sys
 import tempfile
 import time
 from typing import TYPE_CHECKING, Any
@@ -44,7 +43,7 @@ from .judge_runner import (
     parse_judge_metrics,
 )
 from .platform import get_exe_extension
-from .process import disable_posix_core_dumps, terminate_pid_tree
+from .process import judged_process_options, terminate_pid_tree
 from .sandbox import (
     SandboxUnavailableError,
     build_runner_ro_paths,
@@ -158,10 +157,7 @@ async def _run_communicator_stage(
     cwd: str | None,
 ) -> tuple[int | None, str, str, bool]:
     """Run one testlib communicator stage with bounded stdout/stderr and clean cancellation."""
-    popen_kwargs: dict[str, Any] = {}
-    if sys.platform != "win32":
-        popen_kwargs["start_new_session"] = True
-        popen_kwargs["preexec_fn"] = disable_posix_core_dumps
+    popen_kwargs = judged_process_options()
 
     executor = get_active_sandbox_executor()
     exec_cmd, exec_cwd, exec_env = resolve_wrapped_invocation(
@@ -817,10 +813,7 @@ class CommunicationRunner:
             with open(ans_path, "w", encoding="utf-8", newline="\n") as f:
                 f.write(answer_data)
 
-            popen_kwargs: dict[str, Any] = {"limit": _STREAM_LIMIT}
-            if sys.platform != "win32":
-                popen_kwargs["start_new_session"] = True
-                popen_kwargs["preexec_fn"] = disable_posix_core_dumps
+            popen_kwargs = {"limit": _STREAM_LIMIT, **judged_process_options()}
 
             mgr_env = dict(os.environ)
             mgr_env["AUTOCODE_COMM_MODE"] = "multi_process"

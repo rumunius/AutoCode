@@ -15,7 +15,6 @@ import asyncio
 import os
 import re
 import signal
-import sys
 import tempfile
 import time
 from dataclasses import dataclass, field
@@ -26,7 +25,7 @@ import psutil
 from .checker_judge import run_testlib_checker, verdict_from_run, verdict_from_testlib_rc
 from .compiler import RunResult
 from .execution_monitor import DynamicExecutionMonitor
-from .process import disable_posix_core_dumps, terminate_pid_tree
+from .process import judged_process_options, terminate_pid_tree
 from .sandbox import (
     SandboxExecutionPlan,
     build_runner_ro_paths,
@@ -166,10 +165,7 @@ async def _run_wrapped_checker(
     timeout: int,
 ) -> tuple[str, RunResult]:
     """Execute a sandbox-wrapped testlib checker and map its verdict."""
-    popen_kwargs: dict[str, Any] = {}
-    if sys.platform != "win32":
-        popen_kwargs["start_new_session"] = True
-        popen_kwargs["preexec_fn"] = disable_posix_core_dumps
+    popen_kwargs = judged_process_options()
     proc_env = merge_sandbox_env(None, plan.env_overrides)
     start = time.perf_counter()
     try:
@@ -500,10 +496,7 @@ class InteractiveRunner:
             with open(ans_path, "w", encoding="utf-8", newline="\n") as f:
                 f.write(answer_data)
 
-            popen_kwargs: dict[str, Any] = {}
-            if sys.platform != "win32":
-                popen_kwargs["start_new_session"] = True
-                popen_kwargs["preexec_fn"] = disable_posix_core_dumps
+            popen_kwargs = judged_process_options()
 
             executor = get_active_sandbox_executor()
             int_argv, int_cwd, int_env = resolve_wrapped_invocation(

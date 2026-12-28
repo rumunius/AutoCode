@@ -580,7 +580,7 @@ def run_deterministic_backend(
                 title=cluster.title,
                 backend="deterministic",
                 target_skill=spec.target_skill,
-                target_file=str(Path("skills") / spec.target_rel_path),
+                target_file=(Path("skills") / spec.target_rel_path).as_posix(),
                 pareto_score=cluster.pareto_score,
                 occurrence_count=cluster.count,
                 already_covered=covered,
@@ -631,6 +631,7 @@ def run_gepa_backend(
             best_cand = raw_best
     elif hasattr(gepa_result, "best_candidate") and isinstance(gepa_result.best_candidate, dict):
         best_cand = gepa_result.best_candidate
+    best_cand = {key.replace("\\", "/"): value for key, value in best_cand.items() if isinstance(key, str)}
 
     spec_by_id = {spec.cluster_id: spec for spec in FAILURE_CATALOG}
     refined: list[PatchProposal] = []

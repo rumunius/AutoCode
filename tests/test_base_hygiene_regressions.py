@@ -124,7 +124,7 @@ def test_standalone_audit_cli_cwd_zero_write(tmp_path: Path):
         cwd=str(target_dir),
         env=env,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         timeout=120,
         check=False,
     )

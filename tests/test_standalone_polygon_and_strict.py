@@ -518,7 +518,8 @@ def test_standalone_isolated_empirical_detects_mismatch_with_zero_writes(tmp_pat
             "    if (!(std::cin >> n)) return 0;\n"
             "    volatile long long acc = 0;\n"
             "    for (long long i = 0; i < n; ++i) {\n"
-            "        for (long long j = 0; j < n; ++j) {\n"
+            # Keep the dominant term measurable on hosts with slow process startup.
+            "        for (long long j = 0; j < 4 * n; ++j) {\n"
             "            acc = (acc * 1103515245LL + (i ^ j) + 12345LL) & 0x7fffffffLL;\n"
             "        }\n"
             "    }\n"

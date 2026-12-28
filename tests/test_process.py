@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 
 import pytest
 
@@ -10,6 +12,7 @@ from autocode_mcp.utils import process as process_module
 from autocode_mcp.utils.process import (
     filter_alive_pids,
     is_pid_alive,
+    judged_process_options,
     terminate_pid_tree,
 )
 
@@ -36,6 +39,29 @@ def test_filter_alive_pids_keeps_only_alive():
     alive = os.getpid()
     result = filter_alive_pids([alive, 2_000_000_000, 0, -5])
     assert result == [alive]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows process error mode")
+def test_judged_child_inherits_windows_error_mode_without_crash_reporting():
+    import ctypes
+
+    kernel32 = ctypes.windll.kernel32
+    original_mode = kernel32.GetErrorMode()
+    sem_failcriticalerrors = 0x0001
+    sem_nogpfault_error_box = 0x0002
+    try:
+        kernel32.SetErrorMode((original_mode | sem_failcriticalerrors) & ~sem_nogpfault_error_box)
+        child_output = subprocess.check_output(
+            [sys.executable, "-c", "import ctypes; print(ctypes.windll.kernel32.GetErrorMode())"],
+            timeout=5,
+            **judged_process_options(),
+        )
+    finally:
+        kernel32.SetErrorMode(original_mode)
+
+    child_mode = int(child_output)
+    assert child_mode & sem_nogpfault_error_box
+    assert child_mode & sem_failcriticalerrors
 
 
 @pytest.mark.asyncio

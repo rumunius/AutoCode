@@ -166,7 +166,8 @@ async def test_small_constant_quadratic_solution_blocked_e2e():
             problem_dir=tmpdir,
             solution_type="sol",
             claimed_complexity="O(n)",
-            constraints={"n_max": 10000, "time_limit_ms": 2000.0},
+            # Let the quadratic term dominate Windows process startup at the upper scales.
+            constraints={"n_max": 20000, "time_limit_ms": 3000.0},
         )
 
         assert result.success

@@ -11,10 +11,11 @@
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import logging
 import os
 import signal
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any, cast
 
 import psutil
@@ -23,6 +24,7 @@ _logger = logging.getLogger(__name__)
 
 # POSIX 上优先 SIGKILL；缺失时（理论上不会）回退 SIGTERM。
 POSIX_KILL_SIGNAL = getattr(signal, "SIGKILL", signal.SIGTERM)
+_SEM_NOGPFAULTERRORBOX = 0x0002
 
 _resource: Any = None
 _RLIMIT_CORE: Any = None
@@ -129,3 +131,23 @@ def disable_posix_core_dumps() -> None:
         cast(Any, _resource).setrlimit(_RLIMIT_CORE, (0, 0))
     except (ValueError, OSError):
         pass
+
+
+def enable_headless_windows_processes() -> None:
+    """Make child processes inherit suppression of Windows crash reporting."""
+    if os.name == "nt":
+        kernel32 = ctypes.windll.kernel32
+        mode = kernel32.GetErrorMode()
+        if not mode & _SEM_NOGPFAULTERRORBOX:
+            # Windows child processes inherit the process-wide error mode.
+            kernel32.SetErrorMode(mode | _SEM_NOGPFAULTERRORBOX)
+
+
+def judged_process_options(
+    posix_preexec: Callable[[], None] = disable_posix_core_dumps,
+) -> dict[str, Any]:
+    """Configure subprocesses so crashes do not stall a judge run."""
+    if os.name == "nt":
+        enable_headless_windows_processes()
+        return {}
+    return {"start_new_session": True, "preexec_fn": posix_preexec}
