@@ -1,12 +1,16 @@
+import asyncio
 import math
 import os
 import re
 import shlex
 import subprocess
-import sys
-from typing import Any, cast
+import tempfile
+from contextlib import suppress
+from pathlib import Path
+from typing import IO, Any, cast
 
-from .process import POSIX_KILL_SIGNAL, disable_posix_core_dumps, judged_process_options
+from .judge_runner import _read_bounded
+from .process import disable_posix_core_dumps, judged_process_options, terminate_pid_tree
 from .ratio_analyzer import normalize_complexity_expression
 
 _resource: Any = None
@@ -38,6 +42,15 @@ def _scale_gen_preexec() -> None:
             pass
 
 _SIMPLE_PLACEHOLDER_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+async def _write_scale_output(reader: asyncio.StreamReader, out_file: IO[bytes]) -> None:
+    written = 0
+    while chunk := await reader.read(65536):
+        written += len(chunk)
+        if written > _MAX_SCALE_GEN_BYTES:
+            raise RuntimeError(f"Generator output exceeded {_MAX_SCALE_GEN_BYTES} bytes")
+        out_file.write(chunk)
 
 
 class MultiScaleSampler:
@@ -161,13 +174,18 @@ class MultiScaleSampler:
                     raise ValueError(f"Unknown template placeholder {{{key}}}")
                 return str(vars_map[key])
 
-            formatted = _SIMPLE_PLACEHOLDER_RE.sub(_replace, template)
-            if "{" in formatted or "}" in formatted:
+            template_without_fields = _SIMPLE_PLACEHOLDER_RE.sub("", template)
+            if "{" in template_without_fields or "}" in template_without_fields:
                 raise ValueError(
                     "generator_args_template only allows simple {identifier} placeholders without format specs or attribute access"
                 )
-            parts = shlex.split(formatted.strip(), posix=(os.name != "nt"))
-            return [generator_exe] + parts
+            lexer = shlex.shlex(template, posix=True)
+            lexer.whitespace_split = True
+            lexer.commenters = ""
+            if os.name == "nt":
+                # Windows templates use literal backslashes in paths.
+                lexer.escape = ""
+            return [generator_exe, *(_SIMPLE_PLACEHOLDER_RE.sub(_replace, part) for part in lexer)]
 
         # 默认匹配既有 testlib 生成器标准格式: gen <seed> <type> <n_min> <n_max> <t_min> <t_max>
         # 其中 type 约定为 1=tiny, 2=random, 3=extreme, 4=tle
@@ -188,6 +206,15 @@ class MultiScaleSampler:
         output_file_path: str,
         timeout_sec: float = 10.0,
     ) -> bool:
+        return asyncio.run(cls.generate_scale_input_file_async(cmd, output_file_path, timeout_sec))
+
+    @classmethod
+    async def generate_scale_input_file_async(
+        cls,
+        cmd: list[str],
+        output_file_path: str,
+        timeout_sec: float = 10.0,
+    ) -> bool:
         out_dir = os.path.dirname(output_file_path)
         if out_dir:
             os.makedirs(out_dir, exist_ok=True)
@@ -195,41 +222,43 @@ class MultiScaleSampler:
         resolved_cmd = list(cmd)
         if resolved_cmd and os.path.exists(resolved_cmd[0]):
             resolved_cmd[0] = os.path.abspath(resolved_cmd[0])
-        popen_kwargs: dict[str, Any] = {
-            "stderr": subprocess.PIPE,
-            "text": True,
-            "encoding": "utf-8",
-            "errors": "replace",
-            "cwd": abs_cwd,
-            **judged_process_options(_scale_gen_preexec),
-        }
-        with open(output_file_path, "w", encoding="utf-8", newline="\n") as out_f:
-            proc = subprocess.Popen(resolved_cmd, stdout=out_f, **popen_kwargs)
-            try:
-                _, stderr_text = proc.communicate(timeout=timeout_sec)
-            except subprocess.TimeoutExpired:
-                try:
-                    if sys.platform == "win32":
-                        subprocess.run(
-                            ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-                            capture_output=True,
-                            timeout=3.0,
-                            check=False,
-                        )
-                    else:
-                        cast(Any, os).killpg(proc.pid, POSIX_KILL_SIGNAL)
-                except OSError:
-                    try:
-                        proc.kill()
-                    except OSError:
-                        pass
-                try:
-                    proc.wait(timeout=2.0)
-                except subprocess.SubprocessError:
-                    pass
-                raise
-            if proc.returncode != 0:
-                raise RuntimeError(
-                    f"Generator execution failed with exit code {proc.returncode}: {(stderr_text or '').strip()}"
+        out_file = tempfile.NamedTemporaryFile(mode="wb", dir=abs_cwd or os.curdir, delete=False)
+        try:
+            with out_file:
+                proc = await asyncio.create_subprocess_exec(
+                    *resolved_cmd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    cwd=abs_cwd,
+                    **judged_process_options(_scale_gen_preexec),
                 )
-        return True
+                assert proc.stdout is not None
+                tasks = (
+                    asyncio.create_task(_write_scale_output(proc.stdout, out_file)),
+                    asyncio.create_task(_read_bounded(proc.stderr, 65536)),
+                    asyncio.create_task(proc.wait()),
+                )
+                try:
+                    _, stderr, returncode = await asyncio.wait_for(asyncio.gather(*tasks), timeout_sec)
+                except BaseException:
+                    for task in tasks:
+                        task.cancel()
+                    if proc.returncode is None:
+                        with suppress(OSError, asyncio.TimeoutError, TimeoutError):
+                            await asyncio.wait_for(terminate_pid_tree(proc.pid), 3.0)
+                    transport = getattr(proc, "_transport", None)
+                    if transport is not None:
+                        transport.close()
+                    await asyncio.gather(*tasks, return_exceptions=True)
+                    with suppress(asyncio.TimeoutError, TimeoutError):
+                        await asyncio.wait_for(proc.wait(), 2.0)
+                    raise
+                if returncode != 0:
+                    detail = stderr.decode("utf-8", errors="replace").strip()
+                    raise RuntimeError(f"Generator execution failed with exit code {returncode}: {detail}")
+            os.replace(out_file.name, output_file_path)
+            return True
+        except (asyncio.TimeoutError, TimeoutError) as exc:
+            raise subprocess.TimeoutExpired(resolved_cmd, timeout_sec) from exc
+        finally:
+            Path(out_file.name).unlink(missing_ok=True)

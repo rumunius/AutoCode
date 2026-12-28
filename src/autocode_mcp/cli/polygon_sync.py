@@ -42,6 +42,11 @@ DEFAULT_POLYGON_API_URL = "https://polygon.codeforces.com/api"
 _RAND_ALPHABET = string.ascii_lowercase + string.digits
 _SAFE_METHOD_RE = re.compile(r"^[A-Za-z0-9_.]{1,128}$")
 _WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+_WINDOWS_RESERVED_NAMES = {
+    "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
+    *(f"{prefix}{number}" for prefix in ("COM", "LPT") for number in "123456789¹²³"),
+}
+_WINDOWS_INVALID_CHARS = frozenset('<>:"|?*')
 _MAX_ZIP_EXTRACT_BYTES = 128 * 1024 * 1024
 
 PolygonTransport = Callable[[str, dict[str, str], float], bytes]
@@ -296,12 +301,18 @@ def _parse_safe_rel_parts(rel_path: str, *, allow_autocode: bool = False) -> lis
         raise PolygonPathError(f"Unsafe relative path: {rel_path!r}")
     if "\\" in rel_path:
         raise PolygonPathError(f"Backslash is not permitted in relative path: {rel_path!r}")
-    normalized = rel_path.strip()
-    if normalized.startswith("/") or _WINDOWS_DRIVE_RE.match(normalized) or Path(normalized).is_absolute():
+    if rel_path.startswith("/") or _WINDOWS_DRIVE_RE.match(rel_path) or Path(rel_path).is_absolute():
         raise PolygonPathError(f"Absolute path escapes target directory: {rel_path!r}")
-    parts = normalized.split("/")
+    parts = rel_path.split("/")
     if any(part in ("", ".", "..") for part in parts):
         raise PolygonPathError(f"Path contains traversal or empty segment: {rel_path!r}")
+    for part in parts:
+        if (
+            part.endswith((".", " "))
+            or part.partition(".")[0].rstrip(" ").upper() in _WINDOWS_RESERVED_NAMES
+            or any(char in _WINDOWS_INVALID_CHARS or ord(char) < 32 for char in part)
+        ):
+            raise PolygonPathError(f"Path contains a name invalid on Windows: {rel_path!r}")
     if not allow_autocode and parts[0].lower() == ".autocode":
         raise PolygonPathError(f"Refusing remote write into reserved .autocode directory: {rel_path!r}")
     return parts
@@ -314,6 +325,22 @@ def _assert_no_symlink_components(root_dir: str, parts: list[str]) -> None:
         cur = os.path.join(cur, part)
         if os.path.islink(cur):
             raise PolygonPathError(f"Refusing symlink component under target_dir: {cur}")
+
+
+def _register_portable_path(
+    parts: list[str], seen_paths: dict[tuple[str, ...], tuple[str, bool]], *, is_dir: bool = False
+) -> str:
+    # Implicit parent directories can collide even when the full paths differ.
+    folded = tuple(part.casefold() for part in parts)
+    for depth in range(1, len(parts) + 1):
+        path = "/".join(parts[:depth])
+        directory = is_dir or depth < len(parts)
+        key = folded[:depth]
+        if key in seen_paths and (not directory or seen_paths[key] != (path, True)):
+            previous, _ = seen_paths[key]
+            raise PolygonPathError(f"Package path conflict: {previous!r} and {path!r}")
+        seen_paths[key] = (path, directory)
+    return "/".join(parts)
 
 
 def _safe_write_under_root(
@@ -342,20 +369,26 @@ def extract_zip_safely(zip_bytes: bytes, target_dir: str) -> list[str]:
     """Extract a Polygon package archive strictly inside ``target_dir`` without zip-slip or symlinks."""
     extracted: list[str] = []
     total_bytes = 0
+    # Check the whole archive before writing.
+    members: list[tuple[zipfile.ZipInfo, str]] = []
+    seen_paths: dict[tuple[str, ...], tuple[str, bool]] = {}
     with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
         for info in zf.infolist():
-            raw_name = info.filename
+            raw_name = info.orig_filename
             if stat.S_ISLNK(info.external_attr >> 16):
                 raise PolygonPathError(f"Archive contains disallowed symlink: {raw_name!r}")
-            if raw_name.endswith("/"):
+            is_dir = info.is_dir()
+            parts = _parse_safe_rel_parts(raw_name[:-1] if is_dir else raw_name)
+            path = _register_portable_path(parts, seen_paths, is_dir=is_dir)
+            if is_dir:
                 continue
-            parts = _parse_safe_rel_parts(raw_name)
-            if info.file_size > _MAX_ZIP_EXTRACT_BYTES or total_bytes + info.file_size > _MAX_ZIP_EXTRACT_BYTES:
+            total_bytes += info.file_size
+            if total_bytes > _MAX_ZIP_EXTRACT_BYTES:
                 raise PolygonPathError("Archive exceeds maximum safe extraction size")
-            data = zf.read(info)
-            total_bytes += len(data)
-            written = _safe_write_under_root(target_dir, "/".join(parts), data)
-            extracted.append(written)
+            members.append((info, path))
+
+        for info, path in members:
+            extracted.append(_safe_write_under_root(target_dir, path, zf.read(info)))
     return extracted
 
 
@@ -449,6 +482,7 @@ def pull_problem(
     is_interactive = bool(info.get("interactive", False))
 
     files_written: list[str] = []
+    seen_paths: dict[tuple[str, ...], tuple[str, bool]] = {}
 
     # 1. Statements
     stmts_raw = client.call_method("problem.statements", base_params)
@@ -474,16 +508,18 @@ def pull_problem(
         for lang, stmt_data in sorted(stmts_raw.items()):
             if not is_safe_stem(str(lang)) or not isinstance(stmt_data, dict):
                 continue
+            path = _register_portable_path(["statements", f"statement_{lang}.md"], seen_paths)
             files_written.append(
                 _safe_write_under_root(
                     real_target,
-                    f"statements/statement_{lang}.md",
+                    path,
                     _format_statement_markdown(str(lang), stmt_data),
                 )
             )
 
     # 2. Files (resource / source / aux)
     files_raw = client.call_method("problem.files", base_params)
+    file_downloads: list[tuple[str, str, str]] = []
     if isinstance(files_raw, dict):
         type_buckets = (
             ("resource", "resourceFiles"),
@@ -498,43 +534,49 @@ def pull_problem(
                 if not isinstance(entry, dict):
                     continue
                 fname = str(entry.get("name") or "")
-                _parse_safe_rel_parts(fname)
-                raw_bytes = client.call_method(
-                    "problem.viewFile",
-                    {**base_params, "type": file_type, "name": fname},
-                    expect_json=False,
-                )
-                files_written.append(
-                    _safe_write_under_root(real_target, f"files/{fname}", raw_bytes)
-                )
+                parts = _parse_safe_rel_parts(fname)
+                path = _register_portable_path(["files", *parts], seen_paths)
+                file_downloads.append((file_type, fname, path))
+
+    for file_type, fname, path in file_downloads:
+        raw_bytes = client.call_method(
+            "problem.viewFile",
+            {**base_params, "type": file_type, "name": fname},
+            expect_json=False,
+        )
+        files_written.append(_safe_write_under_root(real_target, path, raw_bytes))
 
     # 3. Solutions
     sols_raw = client.call_method("problem.solutions", base_params)
     manifest_solutions: list[SolutionEntry] = []
+    solution_downloads: list[tuple[dict[str, Any], str, str]] = []
     if isinstance(sols_raw, list):
         for entry in sols_raw:
             if not isinstance(entry, dict):
                 continue
             sname = str(entry.get("name") or "")
-            _parse_safe_rel_parts(sname)
-            raw_bytes = client.call_method(
-                "problem.viewSolution",
-                {**base_params, "name": sname},
-                expect_json=False,
+            parts = _parse_safe_rel_parts(sname)
+            path = _register_portable_path(["solutions", *parts], seen_paths)
+            solution_downloads.append((entry, sname, path))
+
+    for entry, sname, path in solution_downloads:
+        raw_bytes = client.call_method(
+            "problem.viewSolution",
+            {**base_params, "name": sname},
+            expect_json=False,
+        )
+        rel_sol = _safe_write_under_root(real_target, path, raw_bytes)
+        files_written.append(rel_sol)
+        role, expected = _solution_role_from_polygon_tag(str(entry.get("tag") or "RJ"))
+        manifest_solutions.append(
+            SolutionEntry(
+                name=Path(sname).stem,
+                role="main" if role == "main" else ("reference" if role == "reference" else "wrong"),
+                language="python" if sname.lower().endswith(".py") else "cpp",
+                path=rel_sol,
+                expected="pass" if expected == "pass" else "fail",
             )
-            rel_sol = _safe_write_under_root(real_target, f"solutions/{sname}", raw_bytes)
-            files_written.append(rel_sol)
-            role, expected = _solution_role_from_polygon_tag(str(entry.get("tag") or "RJ"))
-            lang_type: str = "python" if sname.endswith(".py") else "cpp"
-            manifest_solutions.append(
-                SolutionEntry(
-                    name=Path(sname).stem,
-                    role="main" if role == "main" else ("reference" if role == "reference" else "wrong"),
-                    language="python" if lang_type == "python" else "cpp",
-                    path=rel_sol,
-                    expected="pass" if expected == "pass" else "fail",
-                )
-            )
+        )
 
     # 4. Tests
     tests_raw = client.call_method("problem.tests", {**base_params, "testset": testset})

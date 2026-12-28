@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import math
 import os
 import sys
@@ -110,8 +109,7 @@ async def _probe_brute_small_scale(
                     extra_vars=extra_vars or None,
                     dominant_var=dominant_var,
                 )
-                await asyncio.to_thread(
-                    MultiScaleSampler.generate_scale_input_file,
+                await MultiScaleSampler.generate_scale_input_file_async(
                     gen_cmd,
                     in_file,
                     3.0,

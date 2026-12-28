@@ -812,7 +812,7 @@ def main(argv: list[str] | None = None) -> int:
         args.output.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     if fmt == "json":
-        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        print(json.dumps(payload, indent=2))
     else:
         print(format_report_summary(report))
     return 0

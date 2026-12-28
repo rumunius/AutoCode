@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import os
 import time
 from collections.abc import Awaitable, Callable
@@ -306,8 +305,11 @@ class ProblemGenerateTestsTool(Tool, _ProblemGenerateHelpersMixin):
             restored = self._load_state(problem_dir)
             if restored:
                 seed = int(restored.get("next_seed", 1))
-                candidates = self._restore_candidates(restored.get("candidates", []))
-                signatures.update(c.signature for c in candidates)
+                for candidate in self._restore_candidates(restored.get("candidates", [])):
+                    if enable_dedup and candidate.signature in signatures:
+                        continue
+                    candidates.append(candidate)
+                    signatures.add(candidate.signature)
                 errors = [(int(e.get("seed", 0)), str(e.get("error", ""))) for e in restored.get("errors", []) if isinstance(e, dict)]
                 raw_active_pids = restored.get("active_pids", [])
                 if isinstance(raw_active_pids, list):
@@ -471,13 +473,18 @@ class ProblemGenerateTestsTool(Tool, _ProblemGenerateHelpersMixin):
             test_file = os.path.join(tests_dir, f"{i:02d}.in")
             ans_name = f"{i:02d}{normalized_answer_ext}"
             ans_file = os.path.join(tests_dir, ans_name)
+            matched_locked = preserved_by_sig.get(candidate.signature)
+            input_data = str(matched_locked["input_data"]) if matched_locked else candidate.input_data
+            output_data = candidate.output_data
+            if matched_locked and isinstance(matched_locked.get("output_data"), str):
+                output_data = matched_locked["output_data"]
 
             with open(test_file, "w", encoding="utf-8", newline="") as f:
-                f.write(candidate.input_data)
-            write_ans = (not is_interactive) or bool(candidate.output_data.strip())
+                f.write(input_data)
+            write_ans = (not is_interactive) or bool(output_data.strip())
             if write_ans:
                 with open(ans_file, "w", encoding="utf-8", newline="") as f:
-                    f.write(candidate.output_data)
+                    f.write(output_data)
 
             generated_tests.append(i)
             entry_m: dict[str, Any] = {
@@ -488,7 +495,6 @@ class ProblemGenerateTestsTool(Tool, _ProblemGenerateHelpersMixin):
                 "group": type_to_group.get(str(candidate.type_param), "default"),
                 "signature": candidate.signature,
             }
-            matched_locked = preserved_by_sig.get(candidate.signature)
             if matched_locked is not None:
                 entry_m["locked"] = True
                 if matched_locked.get("purpose"):
@@ -523,7 +529,7 @@ class ProblemGenerateTestsTool(Tool, _ProblemGenerateHelpersMixin):
                             return ToolResult.fail(
                                 f"Communication solution failed on preserved hack test ({item.get('purpose', idx)}): {comm_run.verdict} {comm_run.detail}"
                             )
-                        ans_text = comm_run.judge_stdout or comm_run.stdout or ""
+                        ans_text = (comm_run.judge_stdout or comm_run.stdout).replace("\r\n", "\n")
                     elif os.path.isfile(sol_exe):
                         hack_mem_mb = (
                             float(manifest_model.memory_limit_mb)
@@ -545,7 +551,7 @@ class ProblemGenerateTestsTool(Tool, _ProblemGenerateHelpersMixin):
                                 f"Solution failed on preserved hack test ({item.get('purpose', idx)}): "
                                 f"{sol_run.error or sol_run.stderr[:300]}"
                             )
-                        ans_text = sol_run.stdout
+                        ans_text = sol_run.stdout.replace("\r\n", "\n")
                     else:
                         return ToolResult.fail(
                             f"Cannot compute answer for preserved hack test ({item.get('purpose', idx)}): sol binary missing"
@@ -784,14 +790,8 @@ class ProblemGenerateTestsTool(Tool, _ProblemGenerateHelpersMixin):
                 )
             output_data = sol_result.stdout
 
-        sig = hashlib.md5(input_data.encode()).hexdigest()
         return _CandidateOutcome(
-            candidate=CandidateTest(
-                input_data=input_data,
-                output_data=output_data,
-                type_param=type_param,
-                signature=sig,
-            ),
+            candidate=CandidateTest.from_generated(input_data, output_data, type_param),
             fallback_used=fallback_used,
         )
 

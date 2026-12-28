@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import importlib
 import math
 import os
@@ -2481,8 +2480,7 @@ async def run_empirical_verification(
                 extra_vars=extra_vars or None,
                 dominant_var=dominant_var,
             )
-            await asyncio.to_thread(
-                MultiScaleSampler.generate_scale_input_file,
+            await MultiScaleSampler.generate_scale_input_file_async(
                 gen_cmd,
                 in_file,
                 5.0,

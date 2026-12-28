@@ -767,11 +767,11 @@ async def test_generate_tests_append_and_replace_preserve_locked_and_hack_dir(tm
     ).success
 
     # Pre-seed 01.in (locked) + tests/hack/custom_hack.in
-    (pdir / "tests" / "01.in").write_text("777\n", encoding="utf-8")
-    (pdir / "tests" / "01.ans").write_text("1554\n", encoding="utf-8")
+    (pdir / "tests" / "01.in").write_bytes(b"777\r\n")
+    (pdir / "tests" / "01.ans").write_bytes(b"1554\r\n")
     (pdir / "tests" / "hack").mkdir()
-    (pdir / "tests" / "hack" / "custom_hack.in").write_text("888\n", encoding="utf-8")
-    (pdir / "tests" / "hack" / "custom_hack.ans").write_text("1776\n", encoding="utf-8")
+    (pdir / "tests" / "hack" / "custom_hack.in").write_bytes(b"888\r\n")
+    (pdir / "tests" / "hack" / "custom_hack.ans").write_bytes(b"1776\r\n")
     set_section(
         str(pdir),
         TEST_MANIFEST,
@@ -801,19 +801,23 @@ async def test_generate_tests_append_and_replace_preserve_locked_and_hack_dir(tm
     # 1. append mode preserves 01.in untouched and appends 02.in, 03.in
     app_res = await gen.execute(problem_dir=str(pdir), test_count=2, test_configs=cfg, mode="append")
     assert app_res.success, app_res.error
-    assert (pdir / "tests" / "01.in").read_text(encoding="utf-8") == "777\n"
+    assert (pdir / "tests" / "01.in").read_bytes() == b"777\r\n"
     assert len(app_res.data["generated_tests"]) == 2
     assert app_res.data["total_tests"] == 3
+    for index in app_res.data["generated_tests"]:
+        for extension in ("in", "ans"):
+            generated = (pdir / "tests" / f"{index:02d}.{extension}").read_bytes()
+            assert generated.endswith(b"\n") and b"\r\n" not in generated
 
     # 2. replace mode preserves locked 01.in AND tests/hack/custom_hack.in content
     rep_res = await gen.execute(problem_dir=str(pdir), test_count=2, test_configs=cfg, mode="replace")
     assert rep_res.success, rep_res.error
-    all_inputs = {
-        p.read_text(encoding="utf-8").strip()
+    preserved_pairs = {
+        (p.read_bytes(), p.with_suffix(".ans").read_bytes())
         for p in (pdir / "tests").glob("*.in")
     }
-    assert "777" in all_inputs
-    assert "888" in all_inputs
+    assert (b"777\r\n", b"1554\r\n") in preserved_pairs
+    assert (b"888\r\n", b"1776\r\n") in preserved_pairs
     assert rep_res.data.get("preserved_locked_count", 0) == 2
     assert rep_res.data["total_tests"] == len(rep_res.data["generated_tests"]) + rep_res.data["preserved_locked_count"]
 

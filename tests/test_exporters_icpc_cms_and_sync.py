@@ -495,6 +495,48 @@ async def test_problem_pack_tool_dispatches_icpc_kattis_cms_and_keeps_comm_exemp
 # ============== 2. Polygon Sync CLI (apiSig, HTTP pull/push, containment, zero credential leak) ==============
 
 
+@pytest.mark.parametrize(
+    ("names", "error"),
+    [
+        (["files/CON.txt"], "invalid on Windows"),
+        (["files/Report?.txt"], "invalid on Windows"),
+        (["files/note.txt "], "invalid on Windows"),
+        (["files/Check.cpp", "files/check.cpp"], "Package path conflict"),
+        (["Files/val.cpp", "files/gen.cpp"], "Package path conflict"),
+        (["files/case", "files/case/01.in"], "Package path conflict"),
+    ],
+)
+def test_polygon_zip_preflight_rejects_incompatible_paths(
+    tmp_path: Path, names: list[str], error: str
+) -> None:
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("problem.xml", "valid first entry")
+        for name in names:
+            zf.writestr(name, "data")
+    with pytest.raises(polygon_sync.PolygonPathError, match=error):
+        polygon_sync.extract_zip_safely(archive.getvalue(), str(tmp_path))
+    assert not list(tmp_path.iterdir())
+
+
+def test_polygon_pull_rejects_case_colliding_remote_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = polygon_sync.PolygonClient(api_key="test-key", api_secret="test-secret")
+    responses = {
+        "problem.info": {},
+        "problem.statements": {},
+        "problem.files": {
+            "sourceFiles": [{"name": "Check.cpp"}],
+            "auxFiles": [{"name": "check.cpp"}],
+        },
+    }
+    monkeypatch.setattr(client, "call_method", lambda method, *args, **kwargs: responses[method])
+    with pytest.raises(polygon_sync.PolygonPathError, match="Package path conflict"):
+        polygon_sync.pull_problem(client, 1, str(tmp_path))
+    assert not list((tmp_path / "files").iterdir())
+
+
 def test_polygon_api_sig_deterministic_sha512() -> None:
     params = {"z": "last", "a": "first", "problemId": 42, "apiKey": "KEY123", "time": 1700000000, "apiSig": "stale"}
     sig = polygon_sync.compute_polygon_api_sig(

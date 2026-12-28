@@ -334,7 +334,9 @@ def probe_sanitizer_support(
             run_env = dict(os.environ)
             run_env.update(env_overrides)
             probe_run_kwargs: dict[str, Any] = {}
-            if sys.platform != "win32":
+            if sys.platform == "win32":
+                enable_headless_windows_processes()
+            else:
                 probe_run_kwargs["preexec_fn"] = disable_posix_core_dumps
             try:
                 ok_run = subprocess.run(

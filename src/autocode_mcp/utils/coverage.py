@@ -63,8 +63,19 @@ def _is_executable(path: str | None) -> bool:
     return os.name == "nt" or os.access(path, os.X_OK)
 
 
-def find_llvm_tool(tool_name: str) -> str | None:
-    """Locate ``llvm-profdata`` or ``llvm-cov`` on PATH, versioned names, or macOS xcrun."""
+def find_llvm_tool(tool_name: str, clang_compiler: str | None = None) -> str | None:
+    """Locate the LLVM utility alongside Clang, on PATH, or through macOS xcrun."""
+    if clang_compiler:
+        compiler_path = shutil.which(clang_compiler) or clang_compiler
+        compiler_dir = os.path.dirname(compiler_path)
+        if compiler_dir:
+            version = re.search(r"-(\d+(?:\.\d+)?)(?:\.exe)?$", os.path.basename(compiler_path))
+            names = [f"{tool_name}-{version.group(1)}", tool_name] if version else [tool_name]
+            for name in names:
+                candidate = os.path.join(compiler_dir, f"{name}{get_exe_extension()}")
+                if _is_executable(candidate):
+                    return candidate
+
     direct = shutil.which(tool_name)
     if _is_executable(direct):
         return direct
@@ -219,8 +230,8 @@ def discover_coverage_backends(
     clang_backend: CoverageBackend | None = None
     clang_cmd = _find_clang_compiler(validated_explicit)
     if clang_cmd is not None:
-        llvm_profdata = find_llvm_tool("llvm-profdata")
-        llvm_cov = find_llvm_tool("llvm-cov")
+        llvm_profdata = find_llvm_tool("llvm-profdata", clang_cmd)
+        llvm_cov = find_llvm_tool("llvm-cov", clang_cmd)
         if llvm_profdata and llvm_cov:
             clang_backend = CoverageBackend(
                 kind="clang_llvm_cov",

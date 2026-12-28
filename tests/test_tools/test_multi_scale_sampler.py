@@ -1,6 +1,12 @@
+import json
 import os
+import subprocess
 import sys
+from pathlib import Path
 
+import pytest
+
+from autocode_mcp.utils import scale_sampler
 from autocode_mcp.utils.scale_sampler import MultiScaleSampler
 
 
@@ -63,6 +69,23 @@ def test_format_generator_command_extra_vars_custom_type_and_n_max() -> None:
     assert cmd == ["gen.exe", "42", "3", "5000", "8000", "1", "1"]
 
 
+def test_scale_generator_receives_quoted_arguments(tmp_path: Path) -> None:
+    path = r"C:\Test Data\input.txt"
+    cmd = MultiScaleSampler.format_generator_command(
+        sys.executable,
+        5000,
+        42,
+        template=r'''"seed {seed}" "C:\Test Data\input.txt" {tag}''',
+        extra_vars={"tag": "two words"},
+    )
+    out_file = tmp_path / "argv.json"
+    MultiScaleSampler.generate_scale_input_file(
+        [cmd[0], "-c", "import json, sys; print(json.dumps(sys.argv[1:]))", *cmd[1:]],
+        str(out_file),
+    )
+    assert json.loads(out_file.read_bytes()) == ["seed 42", path, "two words"]
+
+
 def test_generate_scale_input_file(tmp_path: os.PathLike[str]) -> None:
     out_file = os.path.join(str(tmp_path), "test_scale.in")
     cmd = [sys.executable, "-c", "import sys; print(' '.join(sys.argv[1:]))", "10", "20", "30"]
@@ -74,12 +97,29 @@ def test_generate_scale_input_file(tmp_path: os.PathLike[str]) -> None:
 
 
 def test_generate_scale_input_file_failure(tmp_path: os.PathLike[str]) -> None:
-    import pytest
     out_file = os.path.join(str(tmp_path), "test_fail.in")
     cmd = [sys.executable, "-c", "import sys; sys.exit(1)"]
     with pytest.raises(RuntimeError) as exc_info:
         MultiScaleSampler.generate_scale_input_file(cmd, out_file)
     assert "exit code 1" in str(exc_info.value)
+
+
+def test_generate_scale_input_file_stops_at_output_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(scale_sampler, "_MAX_SCALE_GEN_BYTES", 1024)
+    out_file = tmp_path / "scale.in"
+    out_file.write_bytes(b"previous\n")
+    cmd = [sys.executable, "-c", "import os, time; os.write(1, b'x' * 1025); time.sleep(10)"]
+    with pytest.raises(RuntimeError, match="output exceeded 1024 bytes"):
+        MultiScaleSampler.generate_scale_input_file(cmd, str(out_file), timeout_sec=4)
+    assert out_file.read_bytes() == b"previous\n"
+    assert list(tmp_path.iterdir()) == [out_file]
+
+
+def test_generate_scale_input_file_cleans_up_on_timeout(tmp_path: Path) -> None:
+    cmd = [sys.executable, "-c", "import time; time.sleep(10)"]
+    with pytest.raises(subprocess.TimeoutExpired):
+        MultiScaleSampler.generate_scale_input_file(cmd, str(tmp_path / "scale.in"), timeout_sec=0.25)
+    assert not list(tmp_path.iterdir())
 
 
 def test_compute_scale_points_log_and_exponential_modes() -> None:

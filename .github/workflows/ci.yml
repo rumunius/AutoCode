@@ -133,7 +133,12 @@ jobs:
             tests/test_phase2_feedback.py \
             tests/test_process.py \
             tests/test_plugin_bundle.py \
-            tests/test_cli_audit_format.py
+            tests/test_cli_audit_format.py \
+            tests/test_tools/test_multi_scale_sampler.py \
+            tests/test_exact_verdict_and_coverage.py::test_coverage_discovers_llvm_tools_next_to_configured_clang \
+            tests/test_exporters_icpc_cms_and_sync.py::test_polygon_zip_preflight_rejects_incompatible_paths \
+            tests/test_exporters_icpc_cms_and_sync.py::test_polygon_pull_rejects_case_colliding_remote_files \
+            tests/test_gate_redteam.py::test_gepa_optimizer_clusters_traces_and_falls_back_without_gepa
 
   # 打包产物 smoke test - 验证 wheel 安装后 console script 正常工作
   test-packaging:

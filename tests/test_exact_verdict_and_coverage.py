@@ -500,6 +500,31 @@ async def test_test_verify_coverage_wiring_and_min_branch_coverage_gate(tmp_path
     assert "coverage" not in res_fast.data["results"]
 
 
+def test_coverage_discovers_llvm_tools_next_to_configured_clang(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    llvm_bin = tmp_path / "LLVM bin"
+    llvm_bin.mkdir()
+    suffix = get_exe_extension()
+    clang = llvm_bin / f"clang++-19{suffix}"
+    profdata = llvm_bin / f"llvm-profdata-19{suffix}"
+    cov = llvm_bin / f"llvm-cov{suffix}"
+    for executable in (clang, profdata, cov):
+        executable.touch()
+        executable.chmod(0o755)
+
+    monkeypatch.setattr(cov_mod.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(cov_mod, "_find_suggested_gcc_compilers", lambda: [])
+    monkeypatch.setattr(
+        cov_mod,
+        "detect_compiler_info",
+        lambda path: {"available": path == str(clang), "is_clang": path == str(clang)},
+    )
+    backends = discover_coverage_backends(explicit_compiler=str(clang))
+    assert backends[0].llvm_profdata == str(profdata)
+    assert backends[0].llvm_cov == str(cov)
+
+
 @pytest.mark.asyncio
 async def test_coverage_unavailable_degrades_gracefully(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

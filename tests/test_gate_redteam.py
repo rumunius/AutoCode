@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import os
 import re
 import shutil
 import sys
+from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -635,7 +637,7 @@ def test_gepa_optimizer_clusters_traces_and_falls_back_without_gepa(
             "trace_id": "t1",
             "tool": "validator_build",
             "gate": "validator",
-            "reason": "has_negative_cases=False; permissive 'return 0;' validator rejected",
+            "reason": "has_negative_cases=False; permissive 'return 0;' validator rejected 🧪",
         },
         {
             "trace_id": "t2",
@@ -684,11 +686,17 @@ def test_gepa_optimizer_clusters_traces_and_falls_back_without_gepa(
 
     # CLI JSON output smoke check
     out_json = tmp_path / "gepa_report.json"
-    rc = gepa_mod.main(
-        ["--traces", str(traces_jsonl), "--skills-dir", str(skills_copy), "--json", "--output", str(out_json)]
-    )
+    redirected = io.BytesIO()
+    with io.TextIOWrapper(redirected, encoding="gbk", write_through=True) as stream:
+        with redirect_stdout(stream):
+            rc = gepa_mod.main(
+                ["--traces", str(traces_jsonl), "--skills-dir", str(skills_copy), "--json", "--output", str(out_json)]
+            )
+        stdout_payload = json.loads(redirected.getvalue())
     assert rc == 0
     cli_payload = json.loads(out_json.read_text(encoding="utf-8"))
+    assert stdout_payload == cli_payload
+    assert "🧪" in json.dumps(stdout_payload, ensure_ascii=False)
     assert cli_payload["backend"] == "deterministic"
     assert len(cli_payload["clusters"]) == len(report.clusters)
 

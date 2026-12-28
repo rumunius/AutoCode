@@ -1094,7 +1094,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     if args.json:
-        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        print(json.dumps(payload, indent=2))
     else:
         best = result.best_candidate
         best_score = best.fitness.total_fitness if best else 0.0

@@ -35,6 +35,16 @@ class CandidateTest:
     type_param: str  # 1=tiny, 2=random, 3=extreme, 4=tle
     signature: str
 
+    @classmethod
+    def from_generated(cls, input_data: str, output_data: str, type_param: str) -> CandidateTest:
+        input_data = input_data.replace("\r\n", "\n")
+        return cls(
+            input_data=input_data,
+            output_data=output_data.replace("\r\n", "\n"),
+            type_param=type_param,
+            signature=hashlib.md5(input_data.encode("utf-8")).hexdigest(),
+        )
+
 
 @dataclass
 class _CandidateOutcome:
@@ -237,10 +247,10 @@ class _ProblemGenerateHelpersMixin:
                 if in_path is None:
                     continue
                 try:
-                    in_text = Path(in_path).read_text(encoding="utf-8", errors="replace")
+                    in_text = Path(in_path).read_bytes().decode("utf-8", errors="replace")
                 except OSError:
                     continue
-                sig = hashlib.md5(in_text.encode("utf-8", errors="replace")).hexdigest()
+                sig = hashlib.md5(in_text.replace("\r\n", "\n").encode("utf-8")).hexdigest()
                 if sig in seen_sigs:
                     continue
                 seen_sigs.add(sig)
@@ -252,7 +262,7 @@ class _ProblemGenerateHelpersMixin:
                 )
                 ans_path = self._safe_plain_file(tests_dir, problem_dir, ans_name) if ans_name else None
                 ans_text = (
-                    Path(ans_path).read_text(encoding="utf-8", errors="replace")
+                    Path(ans_path).read_bytes().decode("utf-8", errors="replace")
                     if ans_path is not None
                     else None
                 )
@@ -285,17 +295,17 @@ class _ProblemGenerateHelpersMixin:
                 if in_path is None:
                     continue
                 try:
-                    in_text = Path(in_path).read_text(encoding="utf-8", errors="replace")
+                    in_text = Path(in_path).read_bytes().decode("utf-8", errors="replace")
                 except OSError:
                     continue
-                sig = hashlib.md5(in_text.encode("utf-8", errors="replace")).hexdigest()
+                sig = hashlib.md5(in_text.replace("\r\n", "\n").encode("utf-8")).hexdigest()
                 if sig in seen_sigs:
                     continue
                 seen_sigs.add(sig)
                 stem = os.path.splitext(fname)[0]
                 ans_path = self._safe_plain_file(hack_dir, problem_dir, f"{stem}{answer_ext}")
                 ans_text = (
-                    Path(ans_path).read_text(encoding="utf-8", errors="replace")
+                    Path(ans_path).read_bytes().decode("utf-8", errors="replace")
                     if ans_path is not None
                     else None
                 )
@@ -413,11 +423,10 @@ class _ProblemGenerateHelpersMixin:
             if not isinstance(item, dict):
                 continue
             out.append(
-                CandidateTest(
+                CandidateTest.from_generated(
                     input_data=str(item.get("input_data", "")),
                     output_data=str(item.get("output_data", "")),
                     type_param=str(item.get("type_param", "2")),
-                    signature=str(item.get("signature", "")),
                 )
             )
         return out
