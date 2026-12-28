@@ -68,11 +68,30 @@ validator_build / checker_build  替换为  interactor_build
 
 - 原生支持三类通信模式：两阶段进程隔离（`run_twice`）、头文件与 Grader 联合编译（`grader_linked`）、以及多方并发进程通信（`multi_process`）。
 - 内置 `CommunicationRunner` 自动执行通信协议校验，强制核验比特、字节、轮次与查询次数预算。
-- `lang_runner.py` 原生支持 5 种语言评测（`cpp`、`python`、`pypy`、`rust`、`java`）及分语言时限倍率，并支持通过 `--sandbox` / `manifest.sandbox` 启用 `bwrap` / `nsjail` / `isolate` / `apple_container` 隔离。
+- `lang_runner.py` 原生支持 6 种语言评测（`c`、`cpp`、`python`、`pypy`、`rust`、`java`）及分语言时限倍率，并支持通过 `--sandbox` / `manifest.sandbox` 启用 `bwrap` / `nsjail` / `isolate` / `apple_container` 隔离。
 
 ---
 
 ## 3. 题目目录与 `manifest.json`
+
+### C99/C11 解法
+
+创建新题时，给 `problem_create` 传入下面的参数：
+
+```json
+{
+  "problem_dir": "problems/example",
+  "problem_name": "Example",
+  "solution_language": "c",
+  "c_standard": "c99"
+}
+```
+
+默认 C 标准为 `c11`。创建后可以直接把 C 源码作为 `code` 传给 `solution_build(solution_type="sol")`，也可以指定 `source_path="solutions/sol.c"`。默认暴力解路径为 `solutions/brute.c`；如需混用 C 和 C++，在 `.autocode/manifest.json` 中为每份解法填写对应的 `language` 和 `path`。给已有题目添加 C 标程时，同样将主解条目改为 `"language": "c"`，并将 `path` 指向 `.c` 文件，再重新构建、对拍与验证。
+
+编译器按 `gcc`、`clang`、`cc` 查找，也可用 manifest 的 `c_compiler` 指定命令或绝对路径。ISO 标准约束随 `c_standard` 一起应用于标程、暴力解、参考解和错解。生成器、校验器、checker 和交互器使用原有 C++20 工具链及 `compiler` 字段。C 解法用于标准题、SPJ、交互题和进程式通信题；项目自带的 `grader_linked` 模板使用 C++20。
+
+### 默认 C++ 目录结构
 
 `problem_create` 会初始化标准题目目录：
 

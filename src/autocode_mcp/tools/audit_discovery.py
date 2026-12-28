@@ -55,7 +55,9 @@ class _AuditDiscoveryMixin:
 
     @classmethod
     def _find_nested_std_solution(cls, problem_path: Path) -> Path | None:
-        direct = cls._safe_file(problem_path, "solution/std/std.cpp")
+        direct = cls._safe_file(problem_path, "solution/std/std.cpp") or cls._safe_file(
+            problem_path, "solution/std/std.c"
+        )
         if direct is not None:
             return direct
         std_dir = cls._safe_dir(problem_path, "solution/std")
@@ -64,11 +66,11 @@ class _AuditDiscoveryMixin:
         try:
             candidates = sorted(
                 p for p in std_dir.iterdir()
-                if p.is_file() and not p.is_symlink() and p.suffix.lower() == ".cpp"
+                if p.is_file() and not p.is_symlink() and p.suffix in {".cpp", ".c"}
             )
         except OSError:
             return None
-        for preferred in ("std.cpp", "main.cpp", "ac.cpp"):
+        for preferred in ("std.cpp", "std.c", "main.cpp", "main.c", "ac.cpp", "ac.c"):
             for c in candidates:
                 if c.name.lower() == preferred:
                     return cls._safe_file(problem_path, f"solution/std/{c.name}")
@@ -99,6 +101,7 @@ class _AuditDiscoveryMixin:
         if (
             cls._safe_dir(problem_path, "data/test") is not None
             or cls._safe_file(problem_path, "solution/std.cpp") is not None
+            or cls._safe_file(problem_path, "solution/std.c") is not None
             or cls._find_nested_std_solution(problem_path) is not None
             or cls._safe_file(problem_path, "statement/zh-cn.md") is not None
             or cls._safe_file(problem_path, "statement/zh.md") is not None
@@ -196,10 +199,11 @@ class _AuditDiscoveryMixin:
                 "std.cpp",
             )
         )
-        for rel in candidates if standalone else ("solutions/sol.cpp", "sol.cpp"):
-            found = self._safe_file(problem_path, rel)
-            if found is not None:
-                return found
+        for cpp_rel in candidates if standalone else ("solutions/sol.cpp", "sol.cpp"):
+            for rel in (cpp_rel, Path(cpp_rel).with_suffix(".c").as_posix()):
+                found = self._safe_file(problem_path, rel)
+                if found is not None:
+                    return found
         if standalone:
             nested = self._find_nested_std_solution(problem_path)
             if nested is not None:
@@ -935,7 +939,9 @@ class _AuditDiscoveryMixin:
                     "std.cpp",
                 )
             )
-            main_rel = _first_existing(main_candidates)
+            main_rel = _first_existing(
+                tuple(rel for cpp in main_candidates for rel in (cpp, Path(cpp).with_suffix(".c").as_posix()))
+            )
             if main_rel is None:
                 nested_std = self._find_nested_std_solution(problem_path)
                 if nested_std is not None:
@@ -946,7 +952,10 @@ class _AuditDiscoveryMixin:
                 seen_names.add(main_name)
                 solutions.insert(
                     0,
-                    SolutionEntry(name=main_name, path=main_rel, role="main", expected="pass"),
+                    SolutionEntry(
+                        name=main_name, path=main_rel, role="main", expected="pass",
+                        language="c" if Path(main_rel).suffix == ".c" else "cpp",
+                    ),
                 )
 
         brute_rel = _first_existing(
@@ -959,12 +968,17 @@ class _AuditDiscoveryMixin:
                 "brute_force.cpp",
             )
         )
+        if brute_rel is None:
+            brute_rel = _first_existing(("solutions/brute.c", "solution/brute.c", "brute.c"))
         if brute_rel is not None and brute_rel not in seen_paths:
             seen_paths.add(brute_rel)
             brute_name = _unique_name("brute")
             seen_names.add(brute_name)
             solutions.append(
-                SolutionEntry(name=brute_name, path=brute_rel, role="brute", expected="pass")
+                SolutionEntry(
+                    name=brute_name, path=brute_rel, role="brute", expected="pass",
+                    language="c" if Path(brute_rel).suffix == ".c" else "cpp",
+                )
             )
 
         seen_names.update({"sol", "brute"})
@@ -983,6 +997,7 @@ class _AuditDiscoveryMixin:
                     name=wrong_name,
                     path=rel_wrong,
                     role="wrong",
+                    language="c" if wrong_file.suffix == ".c" else "cpp",
                     expected="fail",
                 )
             )

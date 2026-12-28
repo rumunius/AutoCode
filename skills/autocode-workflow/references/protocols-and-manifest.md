@@ -43,9 +43,10 @@ Each problem maintains `.autocode/manifest.json` with:
 - `protocol` (`mode`, `passes`, `pass_headers`, `max_bits`, `max_bytes`, `max_rounds`, `max_queries`, `communicator_file`, `grader_file`, `header_file`, `participant_solutions`)
 - `subtasks` (`id`, `name`, `score`, `constraints`, `dependencies`, `test_indices` / `groups`)
 - `statement_path`, `tutorial_path`, `time_limit_ms`, `memory_limit_mb`, optional `compiler` (e.g. `"g++-14"` on macOS)
+- `c_standard` (`c99` or `c11`, default `c11`) and optional `c_compiler` for native C solutions
 - optional `empirical_complexity` (`dominant_var`, `scale_points`, `generator_args_template`, `extra_vars`, `scale_mode`, `metric`)
 - `quality_gates` (`wrong_tle_kill_factor`, optional `wrong_slowdown_kill_ratio`, `require_wrong_solution_kill`, etc.)
-- `solutions` (`role`, optional `expected`: `fail` | `pass`, optional `expected_verdict`)
+- `solutions` (`role`, `language`, `path`, optional `expected`: `fail` | `pass`, optional `expected_verdict`)
 - `case_plan`, and optional SPJ fields (`special_judge`, `stress_comparison`: `exact` | `checker`, `stress_checker_bidirectional`)
 
 ## Standalone & Verification CLIs

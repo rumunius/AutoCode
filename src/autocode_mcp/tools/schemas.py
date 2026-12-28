@@ -245,9 +245,12 @@ class SolutionBuildInput(BaseModel):
     name: str | None = None
     code: str | None = None
     source_path: str | None = None
+    language: Literal["c", "cpp", "python"] | None = Field(
+        default=None, description="Language for inline code, otherwise inferred from the source or manifest"
+    )
     compiler: str | None = Field(
         default=None,
-        description="C++ compiler command/path; defaults to manifest.compiler or 'g++'",
+        description="Native compiler command/path; C uses manifest.c_compiler or gcc/clang/cc",
     )
     enable_sanitizers: bool = Field(
         default=False,
@@ -380,6 +383,10 @@ class ProblemCreateInput(BaseModel):
     problem_type: ProblemType | None = None
     protocol_mode: ProtocolMode | None = None
     oracle_mode: OracleMode = "brute"
+    solution_language: Literal["cpp", "c"] = Field(
+        default="cpp", description="Language of the main and brute solutions in the new manifest"
+    )
+    c_standard: Literal["c99", "c11"] = Field(default="c11", description="ISO C standard for C solutions")
     time_limit_ms: int | None = Field(
         default=None,
         ge=1,
@@ -540,6 +547,8 @@ class FileSaveOutput(ToolOutputEnvelope):
 
 
 class SolutionBuildData(ToolDataBase):
+    language: str | None = None
+    c_standard: str | None = None
     source_path: str | None = None
     canonical_path: str | None = None
     standard_source_path: str | None = None
@@ -561,6 +570,7 @@ class SolutionBuildOutput(ToolOutputEnvelope):
 
 
 class SolutionRunData(ToolDataBase):
+    language: str | None = None
     mode: str | None = None
     verdict: str | None = None
     stdout: str | None = None
@@ -765,6 +775,9 @@ class StressTestRunOutput(ToolOutputEnvelope):
 
 
 class ProblemCreateData(ToolDataBase):
+    solution_language: str | None = None
+    c_standard: str | None = None
+    c_compiler_info: dict[str, Any] | None = None
     problem_dir: str | None = None
     problem_name: str | None = None
     problem_type: str | None = None

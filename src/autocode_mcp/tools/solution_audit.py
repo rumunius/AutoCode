@@ -17,6 +17,7 @@ from ..workflow import (
     manifest_is_communication,
     manifest_is_interactive,
 )
+from ..workflow.manifest import canonical_solution_source
 from .base import Tool, ToolResult, input_schema_from_model
 from .complexity import (
     _COMPLEXITY_ORDER,
@@ -241,7 +242,7 @@ class SolutionAuditStdTool(Tool):
             problem_dir or ".",
             code,
             source_path,
-            default_source_path=os.path.join("solutions", "sol.cpp"),
+            default_source_path=canonical_solution_source(problem_dir or ".", "sol"),
         )
         if err is not None:
             return err
@@ -472,7 +473,7 @@ class SolutionAuditBruteTool(Tool):
             problem_dir or ".",
             code,
             source_path,
-            default_source_path=os.path.join("solutions", "brute.cpp"),
+            default_source_path=canonical_solution_source(problem_dir or ".", "brute"),
         )
         if err is not None:
             return err

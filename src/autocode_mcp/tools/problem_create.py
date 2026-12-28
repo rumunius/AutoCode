@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import os
 import shutil
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import ValidationError
 
-from ..utils.compiler import detect_compiler_info_async
+from ..utils.compiler import CStandard, detect_compiler_info_async, resolve_c_compiler
 from ..workflow import (
     OracleMode,
     ProblemType,
@@ -57,6 +57,8 @@ class ProblemCreateTool(Tool):
         time_limit_ms: int | None = None,
         memory_limit_mb: int | None = None,
         overwrite: bool = False,
+        solution_language: Literal["cpp", "c"] = "cpp",
+        c_standard: CStandard = "c11",
     ) -> ToolResult:
         """执行题目目录创建。"""
         if problem_type is not None and interactive and problem_type != "interactive":
@@ -105,6 +107,8 @@ class ProblemCreateTool(Tool):
                 problem_type=resolved_type,
                 protocol_mode=protocol_mode,
                 oracle_mode=oracle_mode,
+                solution_language=solution_language,
+                c_standard=c_standard,
                 **manifest_overrides,
             )
         except (ValidationError, ValueError) as exc:
@@ -294,6 +298,10 @@ class ProblemCreateTool(Tool):
         manifest_file = save_manifest(problem_dir, manifest)
         compiler_info = await _facade_attr("detect_compiler_info_async", detect_compiler_info_async)(manifest.compiler or "g++")
         extra_meta: dict[str, Any] = {"compiler_info": compiler_info}
+        if solution_language == "c":
+            extra_meta["c_compiler_info"] = await detect_compiler_info_async(
+                resolve_c_compiler(manifest=manifest), c_mode=True
+            )
         if compiler_info.get("is_apple_clang") and compiler_info.get("warning"):
             extra_meta["compiler_warning"] = str(compiler_info["warning"])
         if existed_before:
@@ -305,6 +313,8 @@ class ProblemCreateTool(Tool):
             problem_name=problem_name,
             problem_type=manifest.problem_type,
             oracle_mode=manifest.oracle_mode,
+            solution_language=solution_language,
+            c_standard=manifest.c_standard if solution_language == "c" else None,
             protocol_mode=manifest.protocol.mode if manifest.protocol else None,
             interactive=manifest.interactive,
             time_limit_ms=manifest.time_limit_ms,

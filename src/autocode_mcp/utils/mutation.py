@@ -34,7 +34,7 @@ from .communication_runner import (
     resolve_grader_source_existing,
     safe_resolve_under_root,
 )
-from .compiler import compile_cpp, resolve_effective_compiler, run_binary, run_binary_with_args
+from .compiler import compile_cpp, native_solution_options, run_binary, run_binary_with_args
 from .judge_runner import InteractiveRunner
 from .platform import get_exe_extension
 from .problem_layout import discover_test_pairs
@@ -2209,7 +2209,7 @@ async def run_mutation_testing(
         }
 
     exe_ext = get_exe_extension()
-    compiler = resolve_effective_compiler(None, manifest)
+    compiler, std = native_solution_options(safe_sol, manifest)
     is_interactive = manifest_is_interactive(manifest)
     is_communication = manifest_is_communication(manifest)
     comm_mode = (
@@ -2413,7 +2413,8 @@ async def run_mutation_testing(
                 budget_exhausted = True
                 break
             mut_id = str(mut["id"])
-            mut_src = Path(tmp_dir) / f"{mut_id}.cpp"
+            suffix = ".c" if safe_sol.suffix == ".c" else ".cpp"
+            mut_src = Path(tmp_dir) / f"{mut_id}{suffix}"
             mut_bin = Path(tmp_dir) / f"{mut_id}{exe_ext}"
             mut_src.write_text(str(mut["code"]), encoding="utf-8")
 
@@ -2421,6 +2422,7 @@ async def run_mutation_testing(
                 str(mut_src),
                 str(mut_bin),
                 compiler=compiler,
+                std=std,
                 include_dirs=include_dirs,
                 extra_sources=extra_sources,
                 use_cache=False,

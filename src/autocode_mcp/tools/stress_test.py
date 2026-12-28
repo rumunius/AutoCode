@@ -15,7 +15,7 @@ import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import ValidationError
 
@@ -31,13 +31,14 @@ from ..utils.communication_runner import (
     safe_resolve_under_root,
 )
 from ..utils.compiler import (
+    C_STANDARDS,
     CompileResult,
     _find_suggested_gcc_compilers,
     _resolve_compiler,
     compile_cpp,
     detect_compiler_info_async,
+    native_solution_options,
     probe_sanitizer_support_async,
-    resolve_effective_compiler,
     run_batch,
     run_binary,
     run_binary_with_args,
@@ -56,11 +57,29 @@ from ..workflow import (
     manifest_requires_brute,
     manifest_uses_testlib_checker,
 )
+from ..workflow.manifest import canonical_solution_source
 from .base import Tool, ToolResult, input_schema_from_model
 from .schemas import StressTestRunInput
 
 _STRESS_PREVIEW_LIMIT = 4096
 _GENERATOR_TYPE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
+
+
+def _stress_solution_source(
+    problem_dir: str, name: str, kind: Literal["sol", "brute"], manifest: AutoCodeManifest | None
+) -> str:
+    if name == kind:
+        return canonical_solution_source(problem_dir, kind, manifest)
+    if manifest is not None:
+        for entry in manifest.solutions:
+            if entry.name == name:
+                return entry.path
+    cpp_rel = f"solutions/{name}.cpp"
+    if not os.path.isfile(os.path.join(problem_dir, cpp_rel)):
+        c_rel = f"solutions/{name}.c"
+        if os.path.isfile(os.path.join(problem_dir, c_rel)):
+            return c_rel
+    return cpp_rel
 
 
 def _truncate_stress_field(text: str | None, limit: int = _STRESS_PREVIEW_LIMIT) -> tuple[str | None, bool]:
@@ -137,8 +156,9 @@ async def _compile_custom_probe_binary(
     for extra_src in normalized_extra:
         if not os.path.exists(extra_src):
             return CompileResult(success=False, error=f"Extra source file not found: {extra_src}")
+    c_mode = std in C_STANDARDS
     try:
-        validated_compiler = validate_compiler_spec(compiler)
+        validated_compiler = validate_compiler_spec(compiler, c_mode=c_mode)
     except ValueError as exc:
         return CompileResult(success=False, error=f"Invalid compiler: {exc}")
 
@@ -163,6 +183,7 @@ async def _compile_custom_probe_binary(
         "-Wall",
         "-Wextra",
         *include_flags,
+        *(["-pedantic-errors", "-x", "c"] if c_mode else []),
         source_path,
         *normalized_extra,
         "-o",
@@ -172,6 +193,8 @@ async def _compile_custom_probe_binary(
         f in checked_flags for f in ("-fsanitize=address", "-fsanitize=memory")
     ):
         cmd.append("-static")
+    if c_mode and sys.platform != "win32":
+        cmd.append("-lm")
     popen_kwargs: dict[str, Any] = {}
     if sys.platform != "win32":
         popen_kwargs["start_new_session"] = True
@@ -210,10 +233,13 @@ async def _compile_custom_probe_binary(
 
 async def _discover_differential_compilers(
     primary_spec: str,
+    *,
+    c_mode: bool = False,
 ) -> tuple[str, dict[str, Any], str | None, dict[str, Any] | None]:
     """Resolve primary compiler and an optional secondary compiler from the opposite GCC/Clang family."""
     primary_eff = _resolve_compiler(primary_spec)
-    primary_info = await detect_compiler_info_async(primary_eff)
+    c_options = {"c_mode": True} if c_mode else {}
+    primary_info = await detect_compiler_info_async(primary_eff, **c_options)
     primary_family = (
         "gcc"
         if primary_info.get("is_gcc")
@@ -227,12 +253,14 @@ async def _discover_differential_compilers(
 
     candidates: list[str] = []
     if primary_family != "gcc":
-        candidates.extend(_find_suggested_gcc_compilers())
-        gpp = shutil.which("g++")
+        if not c_mode:
+            candidates.extend(_find_suggested_gcc_compilers())
+        gpp = shutil.which("gcc" if c_mode else "g++")
         if gpp:
             candidates.append(gpp)
     if primary_family != "clang":
-        for name in ("clang++", "clang++-19", "clang++-18", "clang++-17", "clang++-16", "clang++-15", "clang++-14"):
+        clang = "clang" if c_mode else "clang++"
+        for name in (clang, *(f"{clang}-{version}" for version in range(20, 13, -1))):
             found = shutil.which(name)
             if found:
                 candidates.append(found)
@@ -240,10 +268,10 @@ async def _discover_differential_compilers(
     seen: set[str] = set()
     for cand in candidates:
         try:
-            validated = validate_compiler_spec(cand)
+            validated = validate_compiler_spec(cand, **c_options)
         except ValueError:
             continue
-        info = await detect_compiler_info_async(validated)
+        info = await detect_compiler_info_async(validated, **c_options)
         if not info.get("available"):
             continue
         resolved = info.get("resolved_path") or validated
@@ -266,7 +294,7 @@ async def run_ub_differential_probe(
     manifest: AutoCodeManifest | None = None,
     include_dirs: Sequence[str] | None = None,
     extra_sources: Sequence[str] | None = None,
-    std: str = "c++20",
+    std: str | None = None,
     timeout_sec: float = 5.0,
     memory_mb: float = 256.0,
     max_inputs: int = 8,
@@ -304,7 +332,8 @@ async def run_ub_differential_probe(
         }
 
     try:
-        primary_spec = resolve_effective_compiler(compiler, manifest)
+        primary_spec, default_std = native_solution_options(sol_path, manifest, compiler)
+        std = std or default_std
     except ValueError as exc:
         return {
             "executed": False,
@@ -317,8 +346,9 @@ async def run_ub_differential_probe(
             "ub_traps": [],
         }
 
+    c_mode = std in C_STANDARDS
     primary_eff, primary_info, sec_spec, sec_info = await _discover_differential_compilers(
-        primary_spec
+        primary_spec, **({"c_mode": True} if c_mode else {})
     )
     eff_inc: list[str] = []
     for d in [str(sol_path.parent), *(include_dirs or [])]:
@@ -424,9 +454,14 @@ async def run_ub_differential_probe(
         elif sec_spec is not None and sec_info is not None and sec_info.get("is_clang"):
             clang_compiler = sec_spec
         if enable_msan and sys.platform.startswith("linux") and clang_compiler is not None:
-            smoke_src = os.path.join(tmpdir, "msan_smoke.cpp")
+            smoke_src = os.path.join(tmpdir, "msan_smoke.c" if c_mode else "msan_smoke.cpp")
             smoke_bin = os.path.join(tmpdir, f"msan_smoke{exe_ext}")
             Path(smoke_src).write_text(
+                (
+                    '#include <stdio.h>\n'
+                    'int main(void) { long long x; if (scanf("%lld", &x) != 1) return 1; '
+                    'printf("%lld\\n", x + 1); return 0; }\n'
+                ) if c_mode else
                 "#include <iostream>\n"
                 "#include <string>\n"
                 "#include <vector>\n"
@@ -1201,6 +1236,13 @@ class StressTestRunTool(Tool):
         if not os.path.exists(val_exe):
             val_exe = os.path.join(problem_dir, f"val{exe_ext}")
 
+        sol_source_rel = _stress_solution_source(
+            problem_dir, effective_sol_name, "sol", manifest_model
+        )
+        brute_source_rel = _stress_solution_source(
+            problem_dir, effective_brute_name, "brute", manifest_model
+        )
+
         # 可选：一键 ASan/UBSan 对拍模式（编译隔离至 .autocode/san_bin/，不污染正式 O2 二进制）
         san_probe: dict[str, Any] | None = None
         san_env: dict[str, str] | None = None
@@ -1213,10 +1255,13 @@ class StressTestRunTool(Tool):
                     sanitizers_enabled=True,
                 )
             try:
-                eff_compiler = resolve_effective_compiler(None, manifest_model)
+                eff_compiler, sol_std = native_solution_options(sol_source_rel, manifest_model)
             except ValueError as exc:
                 return ToolResult.fail(f"invalid compiler for sanitizer stress test: {exc}")
-            san_probe = await probe_sanitizer_support_async(eff_compiler)
+            san_probe = (
+                await probe_sanitizer_support_async(eff_compiler, std=sol_std)
+                if sol_std in C_STANDARDS else await probe_sanitizer_support_async(eff_compiler)
+            )
             if not san_probe.get("available"):
                 return ToolResult.fail(
                     f"Sanitizers unavailable for {eff_compiler}: {san_probe.get('reason', 'probe failed')}",
@@ -1255,10 +1300,10 @@ class StressTestRunTool(Tool):
                         if os.path.isdir(files_inc):
                             inc_dirs.append(files_inc)
 
-            sol_src = safe_resolve_under_root(problem_dir, f"solutions/{effective_sol_name}.cpp")
+            sol_src = safe_resolve_under_root(problem_dir, sol_source_rel)
             if sol_src is None or not os.path.isfile(sol_src):
                 return ToolResult.fail(
-                    f"enable_sanitizers=True requires source file inside workspace: solutions/{effective_sol_name}.cpp",
+                    f"enable_sanitizers=True requires source file inside workspace: {sol_source_rel}",
                     sanitizers_enabled=True,
                     sanitizer_info=san_probe,
                 )
@@ -1273,6 +1318,7 @@ class StressTestRunTool(Tool):
                 sol_src,
                 san_sol_exe,
                 compiler=eff_compiler,
+                std=sol_std,
                 opt_level="O1",
                 include_dirs=inc_dirs,
                 extra_sources=extra_srcs,
@@ -1287,7 +1333,7 @@ class StressTestRunTool(Tool):
                 )
             sol_exe = san_sol_exe
 
-            brute_src = safe_resolve_under_root(problem_dir, f"solutions/{effective_brute_name}.cpp")
+            brute_src = safe_resolve_under_root(problem_dir, brute_source_rel)
             if run_brute and brute_src is not None and os.path.isfile(brute_src):
                 san_brute_exe = os.path.join(san_dir, f"{effective_brute_name}_san{exe_ext}")
                 if os.path.islink(san_brute_exe):
@@ -1296,10 +1342,12 @@ class StressTestRunTool(Tool):
                         sanitizers_enabled=True,
                         sanitizer_info=san_probe,
                     )
+                brute_compiler, brute_std = native_solution_options(brute_src, manifest_model)
                 brute_comp = await compile_cpp(
                     brute_src,
                     san_brute_exe,
-                    compiler=eff_compiler,
+                    compiler=brute_compiler,
+                    std=brute_std,
                     opt_level="O1",
                     include_dirs=inc_dirs,
                     extra_sources=extra_srcs,
@@ -1516,7 +1564,7 @@ class StressTestRunTool(Tool):
                                 )
                                 if enable_ub_probe:
                                     ub_sol = safe_resolve_under_root(
-                                        problem_dir, f"solutions/{effective_sol_name}.cpp"
+                                        problem_dir, sol_source_rel
                                     )
                                     if ub_sol and os.path.isfile(ub_sol):
                                         ub_probe_info = await run_ub_differential_probe(
@@ -1577,7 +1625,7 @@ class StressTestRunTool(Tool):
                 )
                 if enable_ub_probe:
                     ub_sol = safe_resolve_under_root(
-                        problem_dir, f"solutions/{effective_sol_name}.cpp"
+                        problem_dir, sol_source_rel
                     )
                     if ub_sol and os.path.isfile(ub_sol):
                         ub_probe_info = await run_ub_differential_probe(
@@ -1594,7 +1642,7 @@ class StressTestRunTool(Tool):
             and not is_protocol
             and sampled_inputs
         ):
-            ub_sol = safe_resolve_under_root(problem_dir, f"solutions/{effective_sol_name}.cpp")
+            ub_sol = safe_resolve_under_root(problem_dir, sol_source_rel)
             if ub_sol and os.path.isfile(ub_sol):
                 ub_probe_info = await run_ub_differential_probe(
                     ub_sol,

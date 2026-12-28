@@ -17,6 +17,7 @@ from .hashes import (
     resolve_statement_rel,
 )
 from .manifest import (
+    canonical_solution_source,
     load_manifest,
     manifest_path,
     manifest_uses_testlib_checker,
@@ -262,12 +263,14 @@ def _sync_dynamic_probe_hashes(problem_dir: str, state: dict[str, Any]) -> bool:
     """
     changed = False
     gen_built = bool(state.get("generator_built"))
+    sol_rel = canonical_solution_source(problem_dir, "sol")
+    brute_rel = canonical_solution_source(problem_dir, "brute")
     hashes = state.get("source_hashes")
     prev_gen = hashes.get("files/gen.cpp") if isinstance(hashes, dict) else None
     cur_gen = _file_sha256(problem_dir, "files/gen.cpp")
     gen_drifted = isinstance(prev_gen, str) and bool(prev_gen) and cur_gen != prev_gen
 
-    cur_sol = _file_sha256(problem_dir, "solutions/sol.cpp")
+    cur_sol = _file_sha256(problem_dir, sol_rel)
     std_emp_hash = state.get("std_empirical_hash")
     if state.get("std_empirical_verified"):
         if (
@@ -282,7 +285,7 @@ def _sync_dynamic_probe_hashes(problem_dir: str, state: dict[str, Any]) -> bool:
         state["std_empirical_hash"] = None
         changed = True
 
-    cur_brute = _file_sha256(problem_dir, "solutions/brute.cpp")
+    cur_brute = _file_sha256(problem_dir, brute_rel)
     brute_probe_hash = state.get("brute_probed_hash")
     if state.get("brute_probed"):
         if (
@@ -307,6 +310,8 @@ def _sync_dynamic_probe_hashes(problem_dir: str, state: dict[str, Any]) -> bool:
 
 
 def _invalidate_for_file_save(problem_dir: str, state: dict[str, Any], tool_input: dict[str, Any]) -> None:
+    sol_rel = canonical_solution_source(problem_dir, "sol")
+    brute_rel = canonical_solution_source(problem_dir, "brute")
     relative = _saved_relative_path(problem_dir, tool_input.get("path"))
     if relative is None:
         return
@@ -380,8 +385,8 @@ def _invalidate_for_file_save(problem_dir: str, state: dict[str, Any], tool_inpu
         set_section(problem_dir, AUDIT, {"full_audit": {}, "full_audit_passed": False})
         return
     if relative in {
-        "solutions/sol.cpp",
-        "solutions/brute.cpp",
+        sol_rel,
+        brute_rel,
         "files/val.cpp",
         "files/gen.cpp",
         "files/checker.cpp",
@@ -401,7 +406,7 @@ def _invalidate_for_file_save(problem_dir: str, state: dict[str, Any], tool_inpu
             }
         )
         set_section(problem_dir, AUDIT, {"full_audit": {}, "full_audit_passed": False})
-    if relative == "solutions/sol.cpp":
+    if relative == sol_rel:
         state.update(
             {
                 "sol_built": False,
@@ -415,8 +420,8 @@ def _invalidate_for_file_save(problem_dir: str, state: dict[str, Any], tool_inpu
                 "std_claimed_complexity": None,
             }
         )
-        _set_source_hash(state, "solutions/sol.cpp", None)
-    elif relative == "solutions/brute.cpp":
+        _set_source_hash(state, sol_rel, None)
+    elif relative == brute_rel:
         state.update(
             {
                 "brute_built": False,
@@ -427,7 +432,7 @@ def _invalidate_for_file_save(problem_dir: str, state: dict[str, Any], tool_inpu
                 "brute_audited_hash": None,
             }
         )
-        _set_source_hash(state, "solutions/brute.cpp", None)
+        _set_source_hash(state, brute_rel, None)
     elif relative == "files/val.cpp":
         state.update(
             {
@@ -502,8 +507,8 @@ def _invalidate_for_file_save(problem_dir: str, state: dict[str, Any], tool_inpu
             }
         )
         _set_source_hash(state, relative, None)
-        _set_source_hash(state, "solutions/sol.cpp", None)
-        _set_source_hash(state, "solutions/brute.cpp", None)
+        _set_source_hash(state, sol_rel, None)
+        _set_source_hash(state, brute_rel, None)
 
 
 def _stress_rounds_complete(data: dict[str, Any]) -> bool:

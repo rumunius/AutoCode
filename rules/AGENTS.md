@@ -31,7 +31,7 @@ AutoCode is a deterministic competitive-programming verification engine (`autoco
 
 ## Granular Caching & Cross-Platform State
 
-- Workflow gates cache per-file SHA-256 digests: updating `sol.cpp` invalidates only `sol`-side audits without discarding unchanged `brute` audits; pure re-compiles after moving across platforms preserve analysis/stress/testdata progress and require only binary re-verification.
+- Workflow gates cache per-file SHA-256 digests: updating the canonical main source (`sol.cpp` or `sol.c`) invalidates its audits and preserves unchanged brute audits; pure re-compiles after moving across platforms preserve analysis/stress/testdata progress and require only binary re-verification.
 - Inspect or reconcile workspace state with `autocode-verify <dir> --status --strict-gates` or `autocode-verify <dir> --reconcile`.
 
 ## Statement Format Contract (`statements/README.md`)
@@ -48,5 +48,5 @@ Always keep sections in this exact order:
 
 ## Safety & Environment
 
-- AutoCode compiles and runs C++20 code locally (`g++`, GCC 10+ / Clang C++20; avoid `<bits/stdc++.h>` on Apple Clang or configure `manifest.compiler`); only use in trusted local workspaces or isolated `--sandbox` backends (`bwrap`, `nsjail`, `isolate`, `apple_container`).
+- AutoCode compiles and runs ISO C99/C11 solutions and C++20 code locally (`g++`, GCC 10+ / Clang C++20; avoid `<bits/stdc++.h>` on Apple Clang or configure `manifest.compiler`); only use in trusted local workspaces or isolated `--sandbox` backends (`bwrap`, `nsjail`, `isolate`, `apple_container`).
 - Use `uv` for Python execution and package management (`uv sync --extra ast --extra formal` or `uv sync --all-extras` for optional `tree-sitter-cpp` AST mutation and `z3-solver` SMT constraints).

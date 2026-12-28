@@ -70,7 +70,7 @@ from .hashes import _update_build_platform as _update_build_platform
 from .hashes import current_platform as current_platform
 from .hashes import current_statement_sha256 as current_statement_sha256
 from .hashes import resolve_statement_rel as resolve_statement_rel
-from .manifest import load_manifest, manifest_path
+from .manifest import canonical_solution_source, load_manifest, manifest_path
 from .reconcile import inspect_workspace_state as inspect_workspace_state
 from .reconcile import reconcile_workspace_state as reconcile_workspace_state
 from .state_io import _default_state as _default_state
@@ -254,6 +254,8 @@ def _apply_problem_build_all(
     data: dict[str, Any],
 ) -> None:
     """Apply granular per-target build/invalidation state for problem_build_all."""
+    sol_rel = canonical_solution_source(problem_dir, "sol")
+    brute_rel = canonical_solution_source(problem_dir, "brute")
     compiled = data.get("compiled", {}) if isinstance(data.get("compiled"), dict) else {}
     failures = data.get("failures", {}) if isinstance(data.get("failures"), dict) else {}
 
@@ -275,7 +277,7 @@ def _apply_problem_build_all(
     for rel in failures:
         if isinstance(rel, str):
             _set_source_hash(state, rel, None)
-        if rel == "solutions/sol.cpp":
+        if rel == sol_rel:
             state.update(
                 {
                     "sol_built": False,
@@ -290,7 +292,7 @@ def _apply_problem_build_all(
                 }
             )
             invalidate_full = True
-        elif rel == "solutions/brute.cpp":
+        elif rel == brute_rel:
             state.update(
                 {
                     "brute_built": False,
@@ -353,16 +355,16 @@ def _apply_problem_build_all(
     for rel in compiled:
         if isinstance(rel, str):
             _set_target_platform(state, rel, cur_plat)
-        if rel == "solutions/sol.cpp":
+        if rel == sol_rel:
             pure, cur_sol = _is_pure_recompile(
                 problem_dir,
                 state,
-                "solutions/sol.cpp",
+                sol_rel,
                 legacy_hash_key="sol_source_hash",
             )
             state["sol_built"] = True
             state["sol_source_hash"] = cur_sol
-            _set_source_hash(state, "solutions/sol.cpp", cur_sol)
+            _set_source_hash(state, sol_rel, cur_sol)
             _record_grader_dep_hashes(problem_dir, state)
             if not pure:
                 state.update(
@@ -379,16 +381,16 @@ def _apply_problem_build_all(
                 invalidate_full = True
             else:
                 invalidate_verify_only = True
-        elif rel == "solutions/brute.cpp":
+        elif rel == brute_rel:
             pure, cur_brute = _is_pure_recompile(
                 problem_dir,
                 state,
-                "solutions/brute.cpp",
+                brute_rel,
                 legacy_hash_key="brute_source_hash",
             )
             state["brute_built"] = True
             state["brute_source_hash"] = cur_brute
-            _set_source_hash(state, "solutions/brute.cpp", cur_brute)
+            _set_source_hash(state, brute_rel, cur_brute)
             _record_grader_dep_hashes(problem_dir, state)
             if not pure:
                 if cur_brute is None or cur_brute != state.get("brute_audited_hash"):
@@ -485,14 +487,16 @@ def _post_generator_unchanged_source(
     tool_input: dict[str, Any],
 ) -> bool:
     """Return True when a post-generator audit/analyze call targets unchanged canonical source."""
+    sol_rel = canonical_solution_source(problem_dir, "sol")
+    brute_rel = canonical_solution_source(problem_dir, "brute")
     if not bool(state.get("generator_built")):
         return False
     if tool_name == "solution_analyze":
         solution_type = tool_input.get("solution_type", "sol")
         if solution_type == "brute":
-            if not _matches_canonical_source(problem_dir, tool_input, "solutions/brute.cpp"):
+            if not _matches_canonical_source(problem_dir, tool_input, brute_rel):
                 return False
-            cur = _file_sha256(problem_dir, "solutions/brute.cpp")
+            cur = _file_sha256(problem_dir, brute_rel)
             expected = [
                 h
                 for h in (state.get("brute_source_hash"), state.get("brute_audited_hash"))
@@ -501,9 +505,9 @@ def _post_generator_unchanged_source(
             return isinstance(cur, str) and bool(cur) and bool(expected) and all(cur == h for h in expected)
         if solution_type != "sol":
             return False
-        if not _matches_canonical_source(problem_dir, tool_input, "solutions/sol.cpp"):
+        if not _matches_canonical_source(problem_dir, tool_input, sol_rel):
             return False
-        cur = _file_sha256(problem_dir, "solutions/sol.cpp")
+        cur = _file_sha256(problem_dir, sol_rel)
         expected = [
             h
             for h in (
@@ -515,9 +519,9 @@ def _post_generator_unchanged_source(
         ]
         return isinstance(cur, str) and bool(cur) and bool(expected) and all(cur == h for h in expected)
     if tool_name == "solution_audit_std":
-        if not _matches_canonical_source(problem_dir, tool_input, "solutions/sol.cpp"):
+        if not _matches_canonical_source(problem_dir, tool_input, sol_rel):
             return False
-        cur = _file_sha256(problem_dir, "solutions/sol.cpp")
+        cur = _file_sha256(problem_dir, sol_rel)
         expected = [
             h
             for h in (
@@ -529,9 +533,9 @@ def _post_generator_unchanged_source(
         ]
         return isinstance(cur, str) and bool(cur) and bool(expected) and all(cur == h for h in expected)
     if tool_name == "solution_audit_brute":
-        if not _matches_canonical_source(problem_dir, tool_input, "solutions/brute.cpp"):
+        if not _matches_canonical_source(problem_dir, tool_input, brute_rel):
             return False
-        cur = _file_sha256(problem_dir, "solutions/brute.cpp")
+        cur = _file_sha256(problem_dir, brute_rel)
         expected = [
             h
             for h in (state.get("brute_source_hash"), state.get("brute_audited_hash"))
@@ -572,6 +576,8 @@ def _brute_probe_outcome(data: dict[str, Any]) -> tuple[bool, bool]:
 
 
 def apply_result(problem_dir: str, tool_name: str, tool_input: dict[str, Any], success: bool, data: dict[str, Any]) -> dict[str, Any]:
+    sol_rel = canonical_solution_source(problem_dir, "sol")
+    brute_rel = canonical_solution_source(problem_dir, "brute")
     state = load_workflow_state(problem_dir)
     _sync_dynamic_probe_hashes(problem_dir, state)
     if tool_name == "problem_create" and not success:
@@ -595,14 +601,14 @@ def apply_result(problem_dir: str, tool_name: str, tool_input: dict[str, Any], s
             pure_recompile, _ = _is_pure_recompile(
                 problem_dir,
                 state,
-                "solutions/sol.cpp",
+                sol_rel,
                 legacy_hash_key="sol_source_hash",
             )
         elif st_type == "brute":
             pure_recompile, _ = _is_pure_recompile(
                 problem_dir,
                 state,
-                "solutions/brute.cpp",
+                brute_rel,
                 legacy_hash_key="brute_source_hash",
             )
     elif success and tool_name == "validator_build":
@@ -789,7 +795,7 @@ def apply_result(problem_dir: str, tool_name: str, tool_input: dict[str, Any], s
                         "std_claimed_complexity": None,
                     }
                 )
-                _set_source_hash(state, "solutions/sol.cpp", None)
+                _set_source_hash(state, sol_rel, None)
             elif solution_type == "brute":
                 state.update(
                     {
@@ -801,7 +807,7 @@ def apply_result(problem_dir: str, tool_name: str, tool_input: dict[str, Any], s
                         "brute_audited_hash": None,
                     }
                 )
-                _set_source_hash(state, "solutions/brute.cpp", None)
+                _set_source_hash(state, brute_rel, None)
         elif tool_name == "problem_validate":
             state.update(
                 {
@@ -863,12 +869,12 @@ def apply_result(problem_dir: str, tool_name: str, tool_input: dict[str, Any], s
         cur_plat = current_platform()
         _update_build_platform(state, cur_plat)
         if solution_type == "sol":
-            cur_sol = _file_sha256(problem_dir, "solutions/sol.cpp")
+            cur_sol = _file_sha256(problem_dir, sol_rel)
             sol_changed = cur_sol is None or cur_sol != state.get("sol_source_hash")
             state["sol_built"] = True
             state["sol_source_hash"] = cur_sol
-            _set_source_hash(state, "solutions/sol.cpp", cur_sol)
-            _set_target_platform(state, "solutions/sol.cpp", cur_plat)
+            _set_source_hash(state, sol_rel, cur_sol)
+            _set_target_platform(state, sol_rel, cur_plat)
             _record_grader_dep_hashes(problem_dir, state)
             if sol_changed:
                 state.update(
@@ -883,12 +889,12 @@ def apply_result(problem_dir: str, tool_name: str, tool_input: dict[str, Any], s
                     }
                 )
         elif solution_type == "brute":
-            cur_brute = _file_sha256(problem_dir, "solutions/brute.cpp")
+            cur_brute = _file_sha256(problem_dir, brute_rel)
             brute_changed = cur_brute is None or cur_brute != state.get("brute_source_hash")
             state["brute_built"] = True
             state["brute_source_hash"] = cur_brute
-            _set_source_hash(state, "solutions/brute.cpp", cur_brute)
-            _set_target_platform(state, "solutions/brute.cpp", cur_plat)
+            _set_source_hash(state, brute_rel, cur_brute)
+            _set_target_platform(state, brute_rel, cur_plat)
             _record_grader_dep_hashes(problem_dir, state)
             if brute_changed and (
                 cur_brute is None or cur_brute != state.get("brute_audited_hash")
@@ -901,9 +907,9 @@ def apply_result(problem_dir: str, tool_name: str, tool_input: dict[str, Any], s
     elif tool_name == "solution_analyze":
         solution_type = tool_input.get("solution_type", "sol")
         if solution_type == "sol" and _matches_canonical_source(
-            problem_dir, tool_input, "solutions/sol.cpp"
+            problem_dir, tool_input, sol_rel
         ):
-            cur_sol = _file_sha256(problem_dir, "solutions/sol.cpp")
+            cur_sol = _file_sha256(problem_dir, sol_rel)
             emp_ok, emp_failed, emp_skipped = _empirical_probe_outcome(data)
             if post_gen_non_destructive:
                 state["solution_analyzed"] = True
@@ -958,8 +964,8 @@ def apply_result(problem_dir: str, tool_name: str, tool_input: dict[str, Any], s
             state["std_audited_hash"] = None
             state["std_empirical_verified"] = False
             state["std_empirical_hash"] = None
-        elif _matches_canonical_source(problem_dir, tool_input, "solutions/sol.cpp"):
-            cur_sol = _file_sha256(problem_dir, "solutions/sol.cpp")
+        elif _matches_canonical_source(problem_dir, tool_input, sol_rel):
+            cur_sol = _file_sha256(problem_dir, sol_rel)
             state["std_audited"] = True
             state["std_audited_hash"] = cur_sol
             if emp_ok:
@@ -985,8 +991,8 @@ def apply_result(problem_dir: str, tool_name: str, tool_input: dict[str, Any], s
             state["brute_audited_hash"] = None
             state["brute_probed"] = False
             state["brute_probed_hash"] = None
-        elif _matches_canonical_source(problem_dir, tool_input, "solutions/brute.cpp"):
-            cur_brute = _file_sha256(problem_dir, "solutions/brute.cpp")
+        elif _matches_canonical_source(problem_dir, tool_input, brute_rel):
+            cur_brute = _file_sha256(problem_dir, brute_rel)
             state["brute_audited"] = True
             state["brute_audited_hash"] = cur_brute
             if probe_ok:

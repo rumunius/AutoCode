@@ -44,7 +44,7 @@ _NON_TEST_FILENAMES = frozenset(
     }
 )
 _NON_TEST_EXTENSIONS = frozenset(
-    {".json", ".yaml", ".yml", ".md", ".xml", ".cpp", ".cc", ".cxx", ".h", ".hpp", ".py"}
+    {".json", ".yaml", ".yml", ".md", ".xml", ".c", ".cpp", ".cc", ".cxx", ".h", ".hpp", ".py"}
 )
 
 
@@ -61,7 +61,7 @@ class PolygonSolutionRef:
     role: Literal["main", "reference", "wrong"]
     expected: Literal["pass", "fail"]
     expected_verdict: ExpectedVerdict | None = None
-    language: Literal["cpp", "python"] = "cpp"
+    language: Literal["c", "cpp", "python"] = "cpp"
 
 
 @dataclass
@@ -125,7 +125,9 @@ def _map_polygon_solution_tag(
         return ("wrong", "fail", "MLE")
     if tag in ("runtime-error", "crash"):
         return ("wrong", "fail", "RE")
-    if tag in ("rejected", "incorrect", "failed", "presentation-error"):
+    if tag == "presentation-error":
+        return ("wrong", "fail", "PE")
+    if tag in ("rejected", "incorrect", "failed"):
         return ("wrong", "fail", None)
     return None
 
@@ -297,11 +299,11 @@ def parse_polygon_problem_xml(problem_path: Path) -> PolygonProblemMeta | None:
             if rel is None or rel in seen_sols:
                 continue
             seen_sols.add(rel)
-            lang: Literal["cpp", "python"] = (
-                "python"
-                if (rel.lower().endswith(".py") or src_type.strip().lower().startswith("python"))
-                else "cpp"
-            )
+            lang: Literal["c", "cpp", "python"] = "cpp"
+            if rel.lower().endswith(".py") or src_type.strip().lower().startswith("python"):
+                lang = "python"
+            elif Path(rel).suffix == ".c":
+                lang = "c"
             meta.solutions.append(
                 PolygonSolutionRef(
                     path=rel,
@@ -325,12 +327,12 @@ def is_wrong_solution_filename(path_or_name: str | Path) -> bool:
     """Return True for canonical wrong-solution filenames or files under a ``wrong/`` directory."""
     p = Path(path_or_name)
     name = p.name
-    if not name.endswith(".cpp") or not is_safe_stem(p.stem):
+    if p.suffix not in {".cpp", ".c"} or not is_safe_stem(p.stem):
         return False
     if any(part.lower() == "wrong" for part in p.parts[:-1]):
         return True
     lower = name.lower()
-    return lower == "bf.cpp" or lower.startswith(_WRONG_FILENAME_PREFIXES)
+    return p.stem.lower() == "bf" or lower.startswith(_WRONG_FILENAME_PREFIXES)
 
 
 def discover_wrong_solution_files(
@@ -360,10 +362,10 @@ def discover_wrong_solution_files(
             continue
         in_wrong_subdir = Path(rel_dir).name == "wrong"
         try:
-            cpp_files = sorted(dir_path.glob("*.cpp"))
+            candidates = sorted(p for p in dir_path.iterdir() if p.suffix in {".cpp", ".c"})
         except OSError:
             continue
-        for wf in cpp_files:
+        for wf in candidates:
             if wf.is_symlink() or not wf.is_file() or not is_safe_stem(wf.stem):
                 continue
             resolved_wf = safe_resolve_under_root(str(problem_path), f"{rel_dir}/{wf.name}")

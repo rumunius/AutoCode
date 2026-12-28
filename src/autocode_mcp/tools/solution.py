@@ -17,6 +17,7 @@ from ..utils.communication_runner import (
 from ..utils.compiler import (
     detect_compiler_info_async,
     has_bits_stdcpp_include,
+    native_solution_options,
     resolve_effective_compiler,
 )
 from ..utils.judge_runner import InteractiveRunner
@@ -36,7 +37,8 @@ from ..workflow import (
     manifest_is_communication,
     manifest_is_interactive,
 )
-from ..workflow.models import SolutionEntry, validate_executable_solution_language
+from ..workflow.manifest import canonical_solution_source
+from ..workflow.models import SolutionEntry, SolutionLanguage, validate_executable_solution_language
 from .base import Tool, ToolResult, input_schema_from_model
 from .mixins import BuildToolMixin, RunToolMixin, resolve_source
 from .schemas import SolutionBuildInput, SolutionRunInput
@@ -74,60 +76,36 @@ def _resolve_build_defaults(
     effective_name: str,
     explicit_name: str | None,
     code: str | None,
-    source_path: str | None,
+    language: SolutionLanguage | None,
 ) -> tuple[str, SolutionEntry | None]:
     matched_entry = _match_manifest_solution(manifest, solution_type, effective_name, explicit_name)
-    is_primary = solution_type in {"sol", "brute"}
-    default_stem = solution_type if is_primary else effective_name
-
-    if source_path:
-        return os.path.join("solutions", f"{default_stem}.cpp"), matched_entry
-
+    default_stem = solution_type if solution_type in {"sol", "brute"} else effective_name
+    inferred = infer_language_from_path(matched_entry.path) if matched_entry else None
+    preferred = language or inferred or (matched_entry.language if matched_entry else "cpp")
+    suffixes = {"c": ".c", "cpp": ".cpp", "python": ".py"}
+    preferred_suffix = suffixes.get(preferred, ".cpp")
+    default_path = f"solutions/{default_stem}{preferred_suffix}"
     if code is not None:
-        if matched_entry is not None and (
-            matched_entry.language == "python"
-            or infer_language_from_path(matched_entry.path) == "python"
-        ):
-            return os.path.join("solutions", f"{default_stem}.py"), matched_entry
-        return os.path.join("solutions", f"{default_stem}.cpp"), matched_entry
+        return default_path, matched_entry
 
-    # No explicit code or source_path: resolve existing files cleanly (.cpp or .py).
-    if matched_entry is not None:
+    if matched_entry is not None and language is None:
         resolved_entry = safe_resolve_under_root(problem_dir, matched_entry.path)
         if resolved_entry is not None and os.path.isfile(resolved_entry):
             return matched_entry.path, matched_entry
 
-    candidate_rels: list[str] = []
-    if matched_entry is not None and (
-        matched_entry.language == "python"
-        or infer_language_from_path(matched_entry.path) == "python"
-    ):
-        candidate_rels.extend(
-            [
-                os.path.join("solutions", f"{effective_name}.py"),
-                os.path.join("solutions", f"{default_stem}.py"),
-                os.path.join("solutions", f"{effective_name}.cpp"),
-                os.path.join("solutions", f"{default_stem}.cpp"),
-            ]
-        )
-    else:
-        candidate_rels.extend(
-            [
-                os.path.join("solutions", f"{effective_name}.cpp"),
-                os.path.join("solutions", f"{default_stem}.cpp"),
-                os.path.join("solutions", f"{effective_name}.py"),
-                os.path.join("solutions", f"{default_stem}.py"),
-            ]
-        )
+    candidate_suffixes = (preferred_suffix,) if language else dict.fromkeys(
+        (preferred_suffix, ".cpp", ".c", ".py")
+    )
+    for suffix in candidate_suffixes:
+        for stem in dict.fromkeys((effective_name, default_stem)):
+            rel = f"solutions/{stem}{suffix}"
+            resolved = safe_resolve_under_root(problem_dir, rel)
+            if resolved is not None and os.path.isfile(resolved):
+                return rel, matched_entry
 
-    for rel in candidate_rels:
-        resolved = safe_resolve_under_root(problem_dir, rel)
-        if resolved is not None and os.path.isfile(resolved):
-            return rel, matched_entry
-
-    if matched_entry is not None:
+    if matched_entry is not None and language is None:
         return matched_entry.path, matched_entry
-    return os.path.join("solutions", f"{default_stem}.cpp"), None
+    return default_path, matched_entry
 
 
 def _resolve_runnable_target(
@@ -137,7 +115,7 @@ def _resolve_runnable_target(
     effective_name: str,
     explicit_name: str | None,
     exe_ext: str,
-) -> tuple[str | None, Literal["cpp", "python"]]:
+) -> tuple[str | None, SolutionLanguage]:
     matched_entry = _match_manifest_solution(manifest, solution_type, effective_name, explicit_name)
     if matched_entry is not None:
         entry_lang = validate_executable_solution_language(matched_entry)
@@ -152,14 +130,17 @@ def _resolve_runnable_target(
                     return resolved_py, "python"
         else:
             stem_rel = f"{os.path.splitext(matched_entry.path)[0]}{exe_ext}"
-            for cpp_rel in (
+            role_alias = {"main": "sol", "brute": "brute"}.get(matched_entry.role)
+            alias_rel = f"solutions/{role_alias}{exe_ext}" if role_alias else stem_rel
+            for bin_rel in (
                 os.path.join("solutions", f"{effective_name}{exe_ext}"),
                 f"{effective_name}{exe_ext}",
                 stem_rel,
+                alias_rel,
             ):
-                resolved_bin = safe_resolve_under_root(problem_dir, cpp_rel)
+                resolved_bin = safe_resolve_under_root(problem_dir, bin_rel)
                 if resolved_bin is not None and os.path.isfile(resolved_bin):
-                    return resolved_bin, "cpp"
+                    return resolved_bin, entry_lang
 
     for bin_rel in (
         os.path.join("solutions", f"{effective_name}{exe_ext}"),
@@ -167,6 +148,9 @@ def _resolve_runnable_target(
     ):
         candidate_bin = os.path.join(problem_dir, bin_rel)
         if os.path.exists(candidate_bin):
+            for rel in (f"solutions/{effective_name}.c", f"{effective_name}.c"):
+                if os.path.isfile(os.path.join(problem_dir, rel)):
+                    return candidate_bin, "c"
             return candidate_bin, "cpp"
 
     for py_rel in (
@@ -189,7 +173,7 @@ class SolutionBuildTool(Tool, BuildToolMixin):
 
     @property
     def description(self) -> str:
-        return """构建并编译解法代码。
+        return """构建并编译解法代码（C99/C11、C++20、Python）。
 
         基于论文框架，支持：
         - sol.cpp: 标准解法（最优时间复杂度）
@@ -218,6 +202,7 @@ class SolutionBuildTool(Tool, BuildToolMixin):
         source_path: str | None = None,
         compiler: str | None = None,
         enable_sanitizers: bool = False,
+        language: SolutionLanguage | None = None,
     ) -> ToolResult:
         """执行解法构建。"""
         if solution_type not in {"sol", "brute", "wrong", "reference"}:
@@ -241,6 +226,9 @@ class SolutionBuildTool(Tool, BuildToolMixin):
                     f"name or source_path is required when solution_type='{solution_type}'"
                 )
 
+        if effective_name.lower() in {"sol", "brute"} and effective_name.lower() != solution_type:
+            return ToolResult.fail(f"{effective_name!r} is reserved for the corresponding primary solution")
+
         try:
             manifest = load_manifest(problem_dir)
         except (ValidationError, OSError, ValueError) as exc:
@@ -253,7 +241,7 @@ class SolutionBuildTool(Tool, BuildToolMixin):
             effective_name,
             name,
             code,
-            source_path,
+            language,
         )
         resolved, err = resolve_source(
             problem_dir,
@@ -271,8 +259,16 @@ class SolutionBuildTool(Tool, BuildToolMixin):
             else None
         )
         try:
-            if inferred_lang is not None:
+            if language is not None:
+                target_lang = validate_executable_solution_language(language)
+                if inferred_lang is not None and inferred_lang != target_lang:
+                    return ToolResult.fail(f"source_path extension does not match language={target_lang!r}")
+            elif inferred_lang is not None:
                 target_lang = validate_executable_solution_language(inferred_lang)
+            elif code is not None:
+                target_lang = validate_executable_solution_language(
+                    infer_language_from_path(default_rel) or "cpp"
+                )
             elif matched_entry is not None:
                 target_lang = validate_executable_solution_language(matched_entry)
             else:
@@ -280,13 +276,28 @@ class SolutionBuildTool(Tool, BuildToolMixin):
         except ValueError as exc:
             return ToolResult.fail(str(exc))
 
-        if target_lang == "cpp" or compiler is not None:
-            try:
+        std = "c++20"
+        native_suffix = ".c" if target_lang == "c" else ".cpp"
+        try:
+            if target_lang != "python":
+                effective_compiler, std = native_solution_options(f"solution{native_suffix}", manifest, compiler)
+            elif compiler is not None:
                 effective_compiler = resolve_effective_compiler(compiler, manifest)
-            except ValueError as exc:
-                return ToolResult.fail(f"invalid compiler: {exc}")
-        else:
-            effective_compiler = resolve_runtime_executable("python") or sys.executable
+            else:
+                effective_compiler = resolve_runtime_executable("python") or sys.executable
+        except ValueError as exc:
+            return ToolResult.fail(f"invalid compiler: {exc}")
+
+        if manifest is not None:
+            if target_lang == "c" and manifest.protocol is not None and manifest.protocol.mode == "grader_linked":
+                return ToolResult.fail("C solutions require a process-based protocol with the built-in C++ grader scaffold")
+            if matched_entry is not None:
+                declared_lang = infer_language_from_path(matched_entry.path) or matched_entry.language
+                if target_lang != declared_lang and "c" in {target_lang, declared_lang}:
+                    return ToolResult.fail(
+                        f"Manifest solution {matched_entry.name!r} uses {declared_lang}; "
+                        f"update its language and path before building as {target_lang}"
+                    )
 
         # 确保目录存在
         os.makedirs(problem_dir, exist_ok=True)
@@ -348,7 +359,20 @@ class SolutionBuildTool(Tool, BuildToolMixin):
         # 确定文件名（wrong/reference 绝不覆盖 sol.cpp / brute.cpp；
         # enable_sanitizers=True 隔离输出到 .autocode/san_bin/，不覆盖生产 -O2 二进制）
         exe_ext = get_exe_extension()
-        canonical_path = os.path.join(solutions_dir, f"{effective_name}.cpp")
+        canonical_path = os.path.join(solutions_dir, f"{effective_name}{native_suffix}")
+        if safe_resolve_under_root(problem_dir, f"solutions/{effective_name}{native_suffix}") is None:
+            return ToolResult.fail(f"solution source path escapes problem_dir: {canonical_path}")
+        standard_source_path = canonical_path
+        if solution_type in {"sol", "brute"}:
+            source_rel = f"solutions/{solution_type}{native_suffix}"
+            if target_lang == "c":
+                declared_rel = canonical_solution_source(problem_dir, "sol" if solution_type == "sol" else "brute", manifest)
+                if declared_rel.endswith(".c"):
+                    source_rel = declared_rel
+            checked_path = safe_resolve_under_root(problem_dir, source_rel)
+            if checked_path is None:
+                return ToolResult.fail(f"solution source path escapes problem_dir: {source_rel}")
+            standard_source_path = checked_path
         if enable_sanitizers:
             san_dir_path = safe_prepare_autocode_subdir(problem_dir, "san_bin")
             if san_dir_path is None:
@@ -358,16 +382,10 @@ class SolutionBuildTool(Tool, BuildToolMixin):
             binary_path = os.path.join(str(san_dir_path), f"{effective_name}_san{exe_ext}")
             if os.path.islink(binary_path):
                 return ToolResult.fail(f"Refusing to write sanitizer binary through symlink: {binary_path}")
-            standard_source_path = (
-                os.path.join(solutions_dir, f"{solution_type}.cpp") if is_primary else canonical_path
-            )
             standard_binary_path = binary_path
             remove_targets: tuple[str, ...] = (binary_path,)
         else:
             binary_path = os.path.join(solutions_dir, f"{effective_name}{exe_ext}")
-            standard_source_path = (
-                os.path.join(solutions_dir, f"{solution_type}.cpp") if is_primary else canonical_path
-            )
             standard_binary_path = (
                 os.path.join(solutions_dir, f"{solution_type}{exe_ext}") if is_primary else binary_path
             )
@@ -379,20 +397,34 @@ class SolutionBuildTool(Tool, BuildToolMixin):
                 except OSError:
                     pass
 
-        # 保存自定义命名文件，仅主解（sol/brute）保留标准拷贝供打包与默认流程使用。
+        source_for_compile = resolved.original_source_path
         try:
-            with open(canonical_path, "w", encoding="utf-8") as f:
-                f.write(resolved.code)
-            if is_primary and os.path.normcase(canonical_path) != os.path.normcase(standard_source_path):
-                shutil.copy2(canonical_path, standard_source_path)
-        except Exception as e:
-            return ToolResult.fail(f"Failed to save code: {str(e)}")
+            if enable_sanitizers:
+                if source_for_compile is None:
+                    assert san_dir_path is not None
+                    source_for_compile = os.path.join(san_dir_path, f"{effective_name}{native_suffix}")
+                    if os.path.islink(source_for_compile):
+                        return ToolResult.fail(f"Refusing to write sanitizer source through symlink: {source_for_compile}")
+                    with open(source_for_compile, "w", encoding="utf-8", newline="\n") as f:
+                        f.write(resolved.code)
+            else:
+                canonical_abs = os.path.normcase(os.path.abspath(canonical_path))
+                if source_for_compile is None or os.path.normcase(source_for_compile) != canonical_abs:
+                    with open(canonical_path, "w", encoding="utf-8", newline="\n") as f:
+                        f.write(resolved.code)
+                standard_abs = os.path.normcase(os.path.abspath(standard_source_path))
+                if is_primary and canonical_abs != standard_abs and (
+                    source_for_compile is None or os.path.normcase(source_for_compile) != standard_abs
+                ):
+                    os.makedirs(os.path.dirname(standard_source_path), exist_ok=True)
+                    shutil.copy2(canonical_path, standard_source_path)
+        except OSError as e:
+            return ToolResult.fail(f"Failed to save code: {e}")
 
-        # 编译：source_path 时从原始文件编译，否则从标准位置编译
-        compile_source = resolved.original_source_path or canonical_path
+        compile_source = source_for_compile or canonical_path
         include_dirs_list: list[str] = []
-        if resolved.include_dir:
-            include_dirs_list.append(resolved.include_dir)
+        if resolved.include_dir or enable_sanitizers:
+            include_dirs_list.append(resolved.include_dir or solutions_dir)
         extra_sources: list[str] | None = None
 
         if (
@@ -424,7 +456,7 @@ class SolutionBuildTool(Tool, BuildToolMixin):
                 if hdr_dir and os.path.isdir(hdr_dir) and hdr_dir not in include_dirs_list:
                     include_dirs_list.append(hdr_dir)
 
-        compiler_info = await detect_compiler_info_async(effective_compiler)
+        compiler_info = await detect_compiler_info_async(effective_compiler) if target_lang == "cpp" else {}
         compiler_warning = (
             str(compiler_info["warning"])
             if compiler_info.get("is_apple_clang") and compiler_info.get("warning")
@@ -436,6 +468,8 @@ class SolutionBuildTool(Tool, BuildToolMixin):
             "compiler": effective_compiler,
             "include_dirs": include_dirs,
         }
+        if target_lang == "c":
+            build_kwargs["std"] = std
         if extra_sources:
             build_kwargs["extra_sources"] = extra_sources
         if enable_sanitizers:
@@ -486,6 +520,8 @@ class SolutionBuildTool(Tool, BuildToolMixin):
             "compile_log": result.stderr,
             "compiler": effective_compiler,
             "effective_name": effective_name,
+            "language": target_lang,
+            "c_standard": std if target_lang == "c" else None,
             "message": f"Successfully built {effective_name}",
         }
         if enable_sanitizers:
@@ -758,10 +794,16 @@ class SolutionRunTool(Tool, RunToolMixin):
                 **payload,
             )
 
-        # 运行
-        result = await self.run(
-            binary_path, input_data, problem_dir, solution_type, timeout=timeout
-        )
+        if target_lang == "c":
+            limit = get_resource_limit(problem_dir, solution_type, timeout=timeout)
+            result = await run_source(
+                binary_path, input_data, language="c", timeout=limit.timeout_sec,
+                memory_mb=limit.memory_mb, manifest=manifest,
+            )
+        else:
+            result = await self.run(
+                binary_path, input_data, problem_dir, solution_type, timeout=timeout
+            )
 
         if result.memory_limit_exceeded:
             return ToolResult.fail(
@@ -789,6 +831,7 @@ class SolutionRunTool(Tool, RunToolMixin):
             )
 
         return ToolResult.ok(
+            language=target_lang,
             stdout=result.stdout,
             stderr=result.stderr,
             time_ms=result.time_ms,

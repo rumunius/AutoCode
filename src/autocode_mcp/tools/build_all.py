@@ -17,12 +17,14 @@ from ..utils.compiler import (
     BuildSpec,
     CompileResult,
     compile_all,
+    native_solution_options,
     resolve_effective_compiler,
     run_batch,
 )
 from ..utils.lang_runner import compile_or_prepare, infer_language_from_path
 from ..utils.platform import get_exe_extension
 from ..workflow import load_manifest, manifest_is_communication
+from ..workflow.manifest import canonical_solution_source
 from ..workflow.models import validate_executable_solution_language
 from .base import Tool, ToolResult, input_schema_from_model
 from .mixins import BuildToolMixin
@@ -32,8 +34,6 @@ from .schemas import ProblemBuildAllInput
 _STANDARD_SOURCES = (
     ("files/gen.cpp", "files"),
     ("files/val.cpp", "files"),
-    ("solutions/sol.cpp", "solutions"),
-    ("solutions/brute.cpp", "solutions"),
 )
 _STANDARD_PYTHON_SOURCES = (
     "solutions/sol.py",
@@ -127,11 +127,18 @@ class ProblemBuildAllTool(Tool, BuildToolMixin):
         def _norm_rel(raw: str) -> str:
             return os.path.normpath(raw.replace("\\", "/")).replace("\\", "/")
 
+        primary_sources = {
+            canonical_solution_source(problem_dir, "sol", manifest): "sol",
+            canonical_solution_source(problem_dir, "brute", manifest): "brute",
+        }
         # (rel_path, include_rel_dir, is_solution)
         candidate_sources: list[tuple[str, str, bool]] = [
             (_norm_rel(rel), inc, _norm_rel(rel).startswith("solutions/"))
             for rel, inc in list(_STANDARD_SOURCES) + list(_OPTIONAL_SOURCES)
         ]
+        candidate_sources.extend(
+            (rel, os.path.dirname(rel) or "solutions", True) for rel in primary_sources
+        )
         seen_rels = {rel for rel, _, _ in candidate_sources}
 
         if manifest is not None and manifest.protocol is not None:
@@ -149,7 +156,8 @@ class ProblemBuildAllTool(Tool, BuildToolMixin):
                     return ToolResult.fail(
                         f"invalid participant_solutions stem: {part_name!r}"
                     )
-                part_rel = _norm_rel(f"solutions/{part_name}.cpp")
+                part_entry = next((entry for entry in manifest.solutions if entry.name == part_name), None)
+                part_rel = _norm_rel(part_entry.path if part_entry else f"solutions/{part_name}.cpp")
                 if part_rel not in seen_rels:
                     candidate_sources.append((part_rel, "solutions", True))
                     seen_rels.add(part_rel)
@@ -179,13 +187,15 @@ class ProblemBuildAllTool(Tool, BuildToolMixin):
                         python_candidates.append(sol_rel)
                         seen_py_rels.add(sol_rel)
                     continue
-                if sol_rel not in seen_rels and sol_rel.endswith(".cpp"):
+                if sol_rel not in seen_rels and inferred_lang in {"c", "cpp"}:
                     candidate_sources.append((sol_rel, os.path.dirname(sol_rel) or "solutions", True))
                     seen_rels.add(sol_rel)
 
         specs: list[BuildSpec] = []
         python_targets: list[tuple[str, str]] = []
         discovered: list[str] = []
+        exe_ext = get_exe_extension()
+        binary_sources: dict[str, str] = {}
         for rel, inc, is_solution in candidate_sources:
             src_path = safe_resolve_under_root(problem_dir, rel)
             if src_path is None:
@@ -193,6 +203,24 @@ class ProblemBuildAllTool(Tool, BuildToolMixin):
             if os.path.isfile(src_path):
                 include_dirs = [os.path.join(problem_dir, inc)] + extra
                 extra_sources: list[str] | None = None
+                c_source = is_solution and infer_language_from_path(rel) == "c"
+                if c_source and is_grader_linked:
+                    return ToolResult.fail("C solutions require a process-based protocol with the built-in C++ grader scaffold")
+                target_compiler, std = (
+                    native_solution_options(rel, manifest) if c_source else (effective_compiler, "c++20")
+                )
+                primary = primary_sources.get(rel)
+                bin_rel = (
+                    f"solutions/{primary}{exe_ext}"
+                    if c_source and primary
+                    else f"{os.path.splitext(rel)[0]}{exe_ext}"
+                )
+                binary_key = os.path.normcase(bin_rel)
+                if binary_key in binary_sources:
+                    return ToolResult.fail(
+                        f"Sources {binary_sources[binary_key]} and {rel} share binary output {bin_rel}"
+                    )
+                binary_sources[binary_key] = rel
                 if is_grader_linked and grader_rel and is_solution:
                     for gi in grader_inc_dirs:
                         if gi not in include_dirs:
@@ -201,9 +229,11 @@ class ProblemBuildAllTool(Tool, BuildToolMixin):
                 specs.append(
                     BuildSpec(
                         source=rel,
+                        binary=bin_rel,
                         include_dirs=include_dirs,
                         extra_sources=extra_sources,
-                        compiler=effective_compiler,
+                        compiler=target_compiler,
+                        std=std,
                     )
                 )
                 discovered.append(rel)
@@ -222,9 +252,9 @@ class ProblemBuildAllTool(Tool, BuildToolMixin):
                 discovered=[],
             )
 
-        exe_ext = get_exe_extension()
         for spec in specs:
-            bin_rel = f"{os.path.splitext(spec.source)[0]}{exe_ext}"
+            assert spec.binary is not None
+            bin_rel = spec.binary
             old_bin = safe_resolve_under_root(problem_dir, bin_rel)
             if old_bin is None:
                 return ToolResult.fail(f"binary output path escapes problem_dir: {bin_rel}")

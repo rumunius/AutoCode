@@ -15,6 +15,8 @@ Responsibilities:
 2. Recommend multi-round stress parameters based on brute capability.
 3. Produce a structured risk report and recommended follow-up MCP calls.
 
+For C solutions, read the `.c` paths and `c_standard` in the manifest. Check C-specific behavior such as signed overflow, allocation bounds, and portable input/output formats.
+
 Required evidence:
 
 - conclusions from `solution_analyze`;

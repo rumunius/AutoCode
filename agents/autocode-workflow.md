@@ -43,6 +43,8 @@ Also report:
 Use the canonical sequence defined in `skills/autocode-workflow/SKILL.md`.
 This agent is responsible for orchestration and gate handling, not for duplicating the full workflow reference.
 
+For a requested C standard solution, follow the skill's C99/C11 instructions from `problem_create` onward. Write and build `solutions/sol.c` in the requested standard and keep using the standard C++20 tooling for contest support files.
+
 Orchestration requirements:
 
 1. identify current workflow position;

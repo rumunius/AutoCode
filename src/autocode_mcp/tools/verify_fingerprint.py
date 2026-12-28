@@ -24,6 +24,7 @@ from ..workflow import (
     current_platform,
     manifest_is_communication,
 )
+from ..workflow.manifest import canonical_solution_source
 
 _T = TypeVar("_T")
 
@@ -182,8 +183,9 @@ def _compute_dataset_fingerprint(
                 except OSError:
                     continue
 
+    main_rel = canonical_solution_source(problem_dir, "sol", manifest)
     source_rels = [
-        "solutions/sol.cpp",
+        main_rel,
         "files/val.cpp",
         "files/checker.cpp",
         "files/interactor.cpp",
@@ -210,6 +212,8 @@ def _compute_dataset_fingerprint(
                 rel = s.path or f"solutions/{s.name}.cpp"
                 if rel not in source_rels:
                     source_rels.append(rel)
+    if manifest is not None and any(Path(rel).suffix == ".c" for rel in source_rels):
+        hasher.update(json.dumps([manifest.c_standard, manifest.c_compiler]).encode("utf-8"))
     for rel in sorted(set(source_rels)):
         resolved = safe_resolve_under_root(problem_dir, rel)
         if resolved is None:

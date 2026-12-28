@@ -18,6 +18,7 @@ from .hashes import (
     is_statement_drifted_for_audit,
 )
 from .manifest import (
+    canonical_solution_source,
     load_manifest,
     manifest_is_communication,
     manifest_is_interactive,
@@ -46,13 +47,15 @@ def inspect_workspace_state(problem_dir: str) -> dict[str, Any]:
     except (OSError, ValueError) as exc:
         manifest_err = str(exc)
 
+    sol_rel = canonical_solution_source(problem_dir, "sol")
+    brute_rel = canonical_solution_source(problem_dir, "brute")
     targets: list[tuple[str, str, str]] = [
-        ("sol", "solutions/sol.cpp", f"solutions/sol{exe_ext}"),
+        ("sol", sol_rel, f"solutions/sol{exe_ext}"),
     ]
     if manifest is None or manifest_requires_brute(manifest):
-        targets.append(("brute", "solutions/brute.cpp", f"solutions/brute{exe_ext}"))
-    elif (root / "solutions" / "brute.cpp").is_file():
-        targets.append(("brute", "solutions/brute.cpp", f"solutions/brute{exe_ext}"))
+        targets.append(("brute", brute_rel, f"solutions/brute{exe_ext}"))
+    elif (root / brute_rel).is_file():
+        targets.append(("brute", brute_rel, f"solutions/brute{exe_ext}"))
 
     if (root / "files" / "val.cpp").is_file():
         targets.append(("validator", "files/val.cpp", f"files/val{exe_ext}"))
@@ -168,8 +171,8 @@ def inspect_workspace_state(problem_dir: str) -> dict[str, Any]:
     brute_ready = bool(state.get("brute_built")) and bool(
         brute_info.get("binary_exists") and not brute_info.get("stale")
     )
-    cur_sol_hash = _file_sha256(problem_dir, "solutions/sol.cpp")
-    cur_brute_hash = _file_sha256(problem_dir, "solutions/brute.cpp")
+    cur_sol_hash = _file_sha256(problem_dir, sol_rel)
+    cur_brute_hash = _file_sha256(problem_dir, brute_rel)
     std_emp_hash = state.get("std_empirical_hash")
     brute_probe_hash = state.get("brute_probed_hash")
     std_emp_hash_ok = bool(
@@ -247,9 +250,9 @@ def reconcile_workspace_state(problem_dir: str) -> dict[str, Any]:
     state = load_workflow_state(problem_dir)
     if isinstance(raw_before, dict):
         if raw_before.get("sol_built") and not state.get("sol_built"):
-            actions.append("invalidated sol_built/downstream due to sol.cpp source hash drift")
+            actions.append("invalidated sol_built/downstream due to main solution source hash drift")
         if raw_before.get("brute_built") and not state.get("brute_built"):
-            actions.append("invalidated brute_built/downstream due to brute.cpp source hash drift")
+            actions.append("invalidated brute_built/downstream due to brute solution source hash drift")
     already_reset = (
         not (isinstance(audit_before, dict) and bool(audit_before.get("full_audit_passed")))
         and (

@@ -19,6 +19,7 @@ from ..utils.platform import get_exe_extension
 from ..utils.ratio_analyzer import EmpiricalRatioAnalyzer, normalize_complexity_expression
 from ..utils.scale_sampler import MultiScaleSampler
 from ..workflow import load_manifest, manifest_is_communication, manifest_is_interactive
+from ..workflow.manifest import canonical_solution_source
 from .base import Tool, ToolResult, input_schema_from_model
 from .mixins import resolve_source
 from .schemas import SolutionAnalyzeInput
@@ -2716,7 +2717,7 @@ class SolutionAnalyzeTool(Tool):
             problem_dir or ".",
             code,
             source_path,
-            default_source_path=os.path.join("solutions", f"{solution_type}.cpp"),
+            default_source_path=canonical_solution_source(problem_dir or ".", "sol" if solution_type == "sol" else "brute"),
         )
         if err is not None:
             return err

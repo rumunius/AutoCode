@@ -23,7 +23,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
-from typing import IO, TYPE_CHECKING, Any, Protocol, TypeVar, cast
+from typing import IO, TYPE_CHECKING, Any, Literal, Protocol, TypeVar, cast
 
 from .. import TEMPLATES_DIR
 from .cache import CompileCache
@@ -87,6 +87,12 @@ _ALLOWED_COMPILER_BASENAME_RE = re.compile(
     r"\A(?:[A-Za-z0-9_.-]+-)?(?:g\+\+|clang\+\+|c\+\+|icpx)(?:-\d+(?:\.\d+)?)?(?:\.exe)?\Z",
     re.IGNORECASE,
 )
+_ALLOWED_C_COMPILER_BASENAME_RE = re.compile(
+    r"\A(?:[A-Za-z0-9_.-]+-)?(?:gcc|clang|cc|icx)(?:-\d+(?:\.\d+)?)?(?:\.exe)?\Z",
+    re.IGNORECASE,
+)
+CStandard = Literal["c99", "c11"]
+C_STANDARDS = ("c99", "c11")
 _WINDOWS_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:[\\/]")
 _ALLOWED_EXTRA_FLAGS = frozenset(
     {
@@ -138,6 +144,30 @@ int main(int argc, char** argv) {
 """
 
 
+_SANITIZER_PROBE_C = r"""
+#include <limits.h>
+#include <stdlib.h>
+#include <string.h>
+
+int main(int argc, char **argv) {
+    if (argc < 2) return 0;
+    if (strcmp(argv[1], "ubsan") == 0) {
+        volatile int max = INT_MAX, one = 1;
+        volatile int sum = max + one;
+        return sum == 0;
+    }
+    volatile size_t count = 2;
+    volatile int *values = malloc(count * sizeof(*values));
+    if (values == NULL) return 1;
+    values[0] = 1;
+    if (strcmp(argv[1], "asan") == 0) values[5] = 42;
+    int result = values[0] - 1;
+    free((void *)values);
+    return result;
+}
+"""
+
+
 def _detect_linux_preload() -> bool:
     """Detect /etc/ld.so.preload or LD_PRELOAD on Linux containers (which can break dynamic ASan)."""
     if not sys.platform.startswith("linux"):
@@ -169,6 +199,7 @@ def probe_sanitizer_support(
     compiler: str = "g++",
     *,
     use_cache: bool = True,
+    std: str = "c++17",
 ) -> dict[str, Any]:
     """Probe working ASan/UBSan flags for ``compiler`` with a mandatory negative-control check.
 
@@ -180,7 +211,9 @@ def probe_sanitizer_support(
     import tempfile
 
     try:
-        validated = validate_compiler_spec((compiler or "g++").strip() or "g++")
+        c_mode = std in C_STANDARDS
+        default_compiler = "gcc" if c_mode else "g++"
+        validated = validate_compiler_spec(compiler.strip() or default_compiler, c_mode=c_mode)
     except ValueError as exc:
         return {
             "available": False,
@@ -198,7 +231,7 @@ def probe_sanitizer_support(
 
     eff_compiler = _resolve_compiler(validated)
     preload_detected = _detect_linux_preload()
-    cache_key = f"{sys.platform}|{eff_compiler}|preload={int(preload_detected)}"
+    cache_key = f"{sys.platform}|{eff_compiler}|{std}|preload={int(preload_detected)}"
     if use_cache and cache_key in _SANITIZER_PROBE_CACHE:
         return _clone_sanitizer_info(_SANITIZER_PROBE_CACHE[cache_key])
 
@@ -300,13 +333,13 @@ def probe_sanitizer_support(
     attempts: list[dict[str, Any]] = []
     exe_ext = get_exe_extension()
     with tempfile.TemporaryDirectory(prefix="autocode_san_probe_") as tmpdir:
-        src_path = os.path.join(tmpdir, "probe.cpp")
+        src_path = os.path.join(tmpdir, "probe.c" if std in C_STANDARDS else "probe.cpp")
         with open(src_path, "w", encoding="utf-8", newline="\n") as sf:
-            sf.write(_SANITIZER_PROBE_CPP)
+            sf.write(_SANITIZER_PROBE_C if std in C_STANDARDS else _SANITIZER_PROBE_CPP)
 
         for prof_name, flags, env_overrides, expect_asan, expect_ubsan in candidates:
             bin_path = os.path.join(tmpdir, f"probe_{prof_name}{exe_ext}")
-            comp_cmd = [eff_compiler, "-std=c++17", "-O1", *flags, src_path, "-o", bin_path]
+            comp_cmd = [eff_compiler, f"-std={std}", "-O1", *flags, src_path, "-o", bin_path]
             try:
                 comp = subprocess.run(
                     comp_cmd,
@@ -460,13 +493,16 @@ async def probe_sanitizer_support_async(
     compiler: str = "g++",
     *,
     use_cache: bool = True,
+    std: str = "c++17",
 ) -> dict[str, Any]:
     """Async wrapper around ``probe_sanitizer_support``."""
+    if std in C_STANDARDS:
+        return await asyncio.to_thread(probe_sanitizer_support, compiler, use_cache=use_cache, std=std)
     return await asyncio.to_thread(probe_sanitizer_support, compiler, use_cache=use_cache)
 
 
-def validate_compiler_spec(compiler: str) -> str:
-    """Validate a C++ compiler command name or absolute path against a strict allowlist.
+def validate_compiler_spec(compiler: str, *, c_mode: bool = False) -> str:
+    """Validate a native compiler command name or absolute path against a strict allowlist.
 
     Blocks control characters, relative paths with directory separators (e.g. ``./evil.sh``),
     and arbitrary non-compiler executables (e.g. ``/bin/sh``, ``python3``).
@@ -491,9 +527,11 @@ def validate_compiler_spec(compiler: str) -> str:
         if any(part == ".." for part in parts):
             raise ValueError(f"compiler path must not contain '..' segments: {compiler!r}")
     basename = os.path.basename(cleaned.replace("\\", "/"))
-    if not basename or not _ALLOWED_COMPILER_BASENAME_RE.match(basename):
+    allowed = _ALLOWED_C_COMPILER_BASENAME_RE if c_mode else _ALLOWED_COMPILER_BASENAME_RE
+    if not allowed.fullmatch(basename):
+        kind, names = ("C", "gcc/clang/cc/icx") if c_mode else ("C++", "g++/clang++/c++/icpx")
         raise ValueError(
-            f"unsupported C++ compiler executable {compiler!r}; expected a g++/clang++/c++/icpx binary"
+            f"unsupported {kind} compiler executable {compiler!r}; expected a {names} binary"
         )
     return cleaned
 
@@ -554,16 +592,35 @@ def resolve_effective_compiler(
     return validate_compiler_spec(default)
 
 
+def resolve_c_compiler(
+    explicit_compiler: str | None = None, manifest: Any | None = None
+) -> str:
+    """Resolve the C driver independently from the C++ driver used for contest tools."""
+    candidate = explicit_compiler or getattr(manifest, "c_compiler", None)
+    if candidate:
+        return validate_compiler_spec(candidate, c_mode=True)
+    return next((name for name in ("gcc", "clang", "cc") if shutil.which(name)), "gcc")
+
+
+def native_solution_options(
+    source_path: str | os.PathLike[str], manifest: Any | None = None, compiler: str | None = None
+) -> tuple[str, str]:
+    """Select the compiler and standard for a native solution source."""
+    if os.path.splitext(os.fspath(source_path))[1] == ".c":
+        return resolve_c_compiler(compiler, manifest), getattr(manifest, "c_standard", "c11")
+    return resolve_effective_compiler(compiler, manifest), "c++20"
+
+
 def _clone_compiler_info(info: dict[str, Any]) -> dict[str, Any]:
     cloned = dict(info)
     cloned["suggested_gcc_compilers"] = list(info.get("suggested_gcc_compilers", []))
     return cloned
 
 
-def detect_compiler_info(compiler: str = "g++", *, use_cache: bool = True) -> dict[str, Any]:
+def detect_compiler_info(compiler: str = "g++", *, use_cache: bool = True, c_mode: bool = False) -> dict[str, Any]:
     """Inspect a C++ compiler binary to detect Apple Clang / GNU GCC and <bits/stdc++.h> support."""
     try:
-        key = validate_compiler_spec((compiler or "g++").strip() or "g++")
+        key = validate_compiler_spec(compiler, c_mode=c_mode)
     except ValueError as exc:
         return {
             "compiler": str(compiler),
@@ -582,7 +639,7 @@ def detect_compiler_info(compiler: str = "g++", *, use_cache: bool = True) -> di
     resolved = shutil.which(key)
     if resolved is None and has_sep and os.path.isfile(key) and (os.name == "nt" or os.access(key, os.X_OK)):
         resolved = key
-    cache_key = resolved or key
+    cache_key = f"{c_mode}|{resolved or key}"
     if use_cache and cache_key in _COMPILER_INFO_CACHE:
         return _clone_compiler_info(_COMPILER_INFO_CACHE[cache_key])
 
@@ -622,8 +679,8 @@ def detect_compiler_info(compiler: str = "g++", *, use_cache: bool = True) -> di
         info["is_apple_clang"] = is_apple_clang
         info["is_clang"] = is_clang
         info["is_gcc"] = is_gcc
-        info["supports_bits_stdcpp"] = available and not is_apple_clang
-        if available and is_apple_clang:
+        info["supports_bits_stdcpp"] = available and not is_apple_clang and not c_mode
+        if available and is_apple_clang and not c_mode:
             suggested = _find_suggested_gcc_compilers()
             info["suggested_gcc_compilers"] = suggested
             if suggested:
@@ -655,9 +712,10 @@ def detect_compiler_info(compiler: str = "g++", *, use_cache: bool = True) -> di
     return _clone_compiler_info(info)
 
 
-async def detect_compiler_info_async(compiler: str = "g++", *, use_cache: bool = True) -> dict[str, Any]:
+async def detect_compiler_info_async(compiler: str = "g++", *, use_cache: bool = True, c_mode: bool = False) -> dict[str, Any]:
     """Async wrapper around ``detect_compiler_info``."""
-    return await asyncio.to_thread(detect_compiler_info, compiler, use_cache=use_cache)
+    opts: dict[str, Any] = {"c_mode": True} if c_mode else {}
+    return await asyncio.to_thread(detect_compiler_info, compiler, use_cache=use_cache, **opts)
 
 
 @dataclass
@@ -869,8 +927,9 @@ async def compile_cpp(
                 error=f"Extra source file not found: {extra_src}",
             )
 
+    c_mode = std in C_STANDARDS
     try:
-        validated_compiler = validate_compiler_spec(compiler)
+        validated_compiler = validate_compiler_spec(compiler, c_mode=c_mode)
     except ValueError as exc:
         return CompileResult(success=False, error=f"Invalid compiler: {exc}")
 
@@ -886,7 +945,11 @@ async def compile_cpp(
             compile_extra_flags.append(raw_flag)
     sanitizer_info: dict[str, Any] | None = None
     if sanitizers:
-        sanitizer_info = await probe_sanitizer_support_async(effective_compiler)
+        sanitizer_info = (
+            await probe_sanitizer_support_async(effective_compiler, std=std)
+            if c_mode
+            else await probe_sanitizer_support_async(effective_compiler)
+        )
         if not sanitizer_info.get("available"):
             return CompileResult(
                 success=False,
@@ -975,6 +1038,7 @@ async def compile_cpp(
         "-Wextra",
         *compile_extra_flags,
         *include_flags,
+        *(["-pedantic-errors", "-x", "c"] if c_mode else []),
         source_path,
         *normalized_extra,
         "-o",
@@ -984,6 +1048,8 @@ async def compile_cpp(
     # Windows 上使用静态链接避免 DLL 版本冲突（特别是 testlib.h 程序）；sanitizer 模式跳过 -static
     if sys.platform == "win32" and not sanitizers:
         cmd.append("-static")
+    if c_mode and sys.platform != "win32":
+        cmd.append("-lm")
 
     popen_kwargs: dict[str, Any] = {}
     if sys.platform != "win32":

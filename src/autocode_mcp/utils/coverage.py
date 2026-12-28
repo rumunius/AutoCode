@@ -25,7 +25,7 @@ from ..utils.compiler import (
     _find_suggested_gcc_compilers,
     detect_compiler_info,
     has_bits_stdcpp_include,
-    resolve_effective_compiler,
+    native_solution_options,
     run_batch,
     run_binary,
     validate_compiler_spec,
@@ -173,42 +173,46 @@ def find_gcov_tool(gcc_compiler: str | None = None) -> str | None:
     return None
 
 
-def _find_clang_compiler(explicit_compiler: str | None) -> str | None:
+def _find_clang_compiler(explicit_compiler: str | None, *, c_mode: bool = False) -> str | None:
     candidates: list[str] = []
+    opts = {"c_mode": True} if c_mode else {}
     if explicit_compiler:
-        info = detect_compiler_info(explicit_compiler)
+        info = detect_compiler_info(explicit_compiler, **opts)
         if info.get("available") and info.get("is_clang"):
             candidates.append(explicit_compiler)
-    for name in ("clang++", "clang++-20", "clang++-19", "clang++-18", "clang++-17", "clang++-16"):
+    clang = "clang" if c_mode else "clang++"
+    for name in (clang, *(f"{clang}-{version}" for version in range(20, 15, -1))):
         found = shutil.which(name)
         if found and found not in candidates:
             candidates.append(found)
     if sys.platform == "darwin" and shutil.which("xcrun"):
-        for prefix in ("/opt/homebrew/opt/llvm/bin/clang++",):
+        for prefix in (f"/opt/homebrew/opt/llvm/bin/{clang}",):
             if _is_executable(prefix) and prefix not in candidates:
                 candidates.append(prefix)
     for cand in candidates:
-        info = detect_compiler_info(cand)
+        info = detect_compiler_info(cand, **opts)
         if info.get("available") and info.get("is_clang"):
             return cand
     return None
 
 
-def _find_gcc_compilers(explicit_compiler: str | None) -> list[str]:
+def _find_gcc_compilers(explicit_compiler: str | None, *, c_mode: bool = False) -> list[str]:
     candidates: list[str] = []
+    opts = {"c_mode": True} if c_mode else {}
     if explicit_compiler:
-        info = detect_compiler_info(explicit_compiler)
+        info = detect_compiler_info(explicit_compiler, **opts)
         if info.get("available") and (info.get("is_gcc") or info.get("is_clang")):
             candidates.append(explicit_compiler)
-    for suggested in _find_suggested_gcc_compilers():
-        if suggested not in candidates:
-            candidates.append(suggested)
-    default_gpp = shutil.which("g++")
+    if not c_mode:
+        for suggested in _find_suggested_gcc_compilers():
+            if suggested not in candidates:
+                candidates.append(suggested)
+    default_gpp = shutil.which("gcc" if c_mode else "g++")
     if default_gpp and default_gpp not in candidates:
         candidates.append(default_gpp)
     out: list[str] = []
     for cand in candidates:
-        info = detect_compiler_info(cand)
+        info = detect_compiler_info(cand, **opts)
         if info.get("available"):
             out.append(cand)
     return out
@@ -218,17 +222,19 @@ def discover_coverage_backends(
     *,
     explicit_compiler: str | None = None,
     needs_bits_stdcpp: bool = False,
+    c_mode: bool = False,
 ) -> list[CoverageBackend]:
     """Return ordered coverage backends available on the host."""
+    opts = {"c_mode": True} if c_mode else {}
     validated_explicit: str | None = None
     if explicit_compiler is not None and explicit_compiler.strip():
         try:
-            validated_explicit = validate_compiler_spec(explicit_compiler)
+            validated_explicit = validate_compiler_spec(explicit_compiler, **opts)
         except ValueError:
             validated_explicit = None
 
     clang_backend: CoverageBackend | None = None
-    clang_cmd = _find_clang_compiler(validated_explicit)
+    clang_cmd = _find_clang_compiler(validated_explicit, **opts)
     if clang_cmd is not None:
         llvm_profdata = find_llvm_tool("llvm-profdata", clang_cmd)
         llvm_cov = find_llvm_tool("llvm-cov", clang_cmd)
@@ -241,7 +247,7 @@ def discover_coverage_backends(
             )
 
     gcc_backends: list[CoverageBackend] = []
-    for gcc_cmd in _find_gcc_compilers(validated_explicit):
+    for gcc_cmd in _find_gcc_compilers(validated_explicit, **opts):
         gcov_cmd = find_gcov_tool(gcc_cmd)
         if gcov_cmd:
             gcc_backends.append(
@@ -254,7 +260,7 @@ def discover_coverage_backends(
 
     prefer_gcc = False
     if validated_explicit:
-        exp_info = detect_compiler_info(validated_explicit)
+        exp_info = detect_compiler_info(validated_explicit, **opts)
         if exp_info.get("is_gcc"):
             prefer_gcc = True
     if needs_bits_stdcpp and clang_backend is not None:
@@ -301,7 +307,7 @@ def _resolve_solution_source(
     if manifest is not None:
         for entry in manifest.solutions:
             if entry.name == sol_name and entry.path:
-                if entry.language != "cpp" or entry.path.lower().endswith(".py"):
+                if entry.language == "python" or entry.path.lower().endswith(".py"):
                     return (
                         entry.path,
                         f"Coverage only supports C++ solutions (got language={entry.language!r} for {entry.name!r})",
@@ -310,13 +316,13 @@ def _resolve_solution_source(
         if sol_name == "sol":
             for entry in manifest.solutions:
                 if entry.role == "main" and entry.path and entry.path not in candidates:
-                    if entry.language != "cpp" or entry.path.lower().endswith(".py"):
+                    if entry.language == "python" or entry.path.lower().endswith(".py"):
                         return (
                             entry.path,
                             f"Coverage only supports C++ solutions (got language={entry.language!r} for {entry.name!r})",
                         )
                     candidates.append(entry.path)
-    for fallback in (f"solutions/{sol_name}.cpp", f"{sol_name}.cpp"):
+    for fallback in (f"solutions/{sol_name}.cpp", f"solutions/{sol_name}.c", f"{sol_name}.cpp", f"{sol_name}.c"):
         if fallback not in candidates:
             candidates.append(fallback)
 
@@ -745,17 +751,20 @@ async def run_solution_coverage(
             source_rel=sol_rel,
         )
 
-    explicit_compiler: str | None = None
-    if manifest is not None and isinstance(manifest.compiler, str) and manifest.compiler.strip():
-        explicit_compiler = resolve_effective_compiler(None, manifest)
-    needs_bits = has_bits_stdcpp_include(src_text)
+    c_mode = src_abs.suffix == ".c"
+    compiler, std = native_solution_options(src_abs, manifest)
+    explicit_compiler = compiler if c_mode or (manifest is not None and manifest.compiler) else None
     backends = discover_coverage_backends(
         explicit_compiler=explicit_compiler,
-        needs_bits_stdcpp=needs_bits,
+        needs_bits_stdcpp=not c_mode and has_bits_stdcpp_include(src_text),
+        **({"c_mode": True} if c_mode else {}),
     )
+    copied_name = "sol.c" if c_mode else "sol.cpp"
+    c_flags = ["-pedantic-errors"] if c_mode else []
+    math_link = ["-lm"] if c_mode and sys.platform != "win32" else []
     if not backends:
         return _unavailable_result(
-            reason="Host coverage tools unavailable (clang++/llvm-profdata/llvm-cov and g++/gcov not found)",
+            reason="Host coverage tools unavailable (Clang/llvm-profdata/llvm-cov and GCC/gcov not found)",
             min_branch_coverage=min_branch_cov,
             source_rel=sol_rel,
         )
@@ -837,7 +846,7 @@ async def run_solution_coverage(
         last_backend = backend.kind
         with tempfile.TemporaryDirectory(prefix="autocode_cov_") as raw_tmp:
             tmpdir = os.path.abspath(raw_tmp)
-            copied_sol = os.path.join(tmpdir, "sol.cpp")
+            copied_sol = os.path.join(tmpdir, copied_name)
             Path(copied_sol).write_text(src_text, encoding="utf-8", newline="\n")
             extra_srcs: list[str] = []
             if grader_src_abs is not None:
@@ -855,7 +864,8 @@ async def run_solution_coverage(
                 prof_pattern = os.path.join(tmpdir, "prof_%p_%m.profraw")
                 base_cmd = [
                     backend.compiler,
-                    "-std=c++20",
+                    f"-std={std}",
+                    *c_flags,
                     "-O0",
                     f"-fprofile-instr-generate={prof_pattern}",
                     "-fcoverage-mapping",
@@ -869,6 +879,7 @@ async def run_solution_coverage(
                     *extra_srcs,
                     "-o",
                     cov_bin,
+                    *math_link,
                 ]
                 comp_rc, _, comp_err = await _run_subprocess(compile_cmd, cwd=tmpdir, timeout_sec=30.0)
                 if comp_rc != 0 and ("mcdc" in comp_err.lower() or "unknown" in comp_err.lower() or "unsupported" in comp_err.lower()):
@@ -880,6 +891,7 @@ async def run_solution_coverage(
                         *extra_srcs,
                         "-o",
                         cov_bin,
+                        *math_link,
                     ]
                     comp_rc, _, comp_err = await _run_subprocess(compile_cmd, cwd=tmpdir, timeout_sec=30.0)
 
@@ -995,14 +1007,16 @@ async def run_solution_coverage(
             assert backend.gcov is not None
             compile_cmd = [
                 backend.compiler,
-                "-std=c++20",
+                f"-std={std}",
+                *c_flags,
                 "-O0",
                 "--coverage",
                 *include_flags,
-                "sol.cpp",
+                copied_name,
                 *(os.path.basename(p) for p in extra_srcs),
                 "-o",
                 cov_bin,
+                *math_link,
             ]
             if sys.platform == "win32":
                 compile_cmd.append("-static")
@@ -1057,15 +1071,15 @@ async def run_solution_coverage(
                 last_error = f"gcov execution failed: {gcov_err.strip()[:400]}"
                 continue
 
-            gcov_file = Path(tmpdir) / "sol.cpp.gcov"
+            gcov_file = Path(tmpdir) / f"{copied_name}.gcov"
             if not gcov_file.is_file():
                 for cand in sorted(Path(tmpdir).glob("*.gcov")):
                     head = cand.read_text(encoding="utf-8", errors="replace").splitlines()[:3]
-                    if any("0:Source:" in ln and ln.rstrip().endswith("sol.cpp") for ln in head):
+                    if any("0:Source:" in ln and ln.rstrip().endswith(copied_name) for ln in head):
                         gcov_file = cand
                         break
             if not gcov_file.is_file():
-                last_error = "gcov did not emit sol.cpp.gcov"
+                last_error = f"gcov did not emit {copied_name}.gcov"
                 continue
 
             metrics = _parse_gcov_text(gcov_file.read_text(encoding="utf-8", errors="replace"))

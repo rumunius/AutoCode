@@ -19,7 +19,7 @@ from ..utils.communication_runner import (
     resolve_participant_binaries,
     safe_resolve_under_root,
 )
-from ..utils.compiler import compile_cpp, resolve_effective_compiler, run_batch, run_binary
+from ..utils.compiler import compile_cpp, native_solution_options, run_batch, run_binary
 from ..utils.judge_runner import InteractiveRunner
 from ..utils.platform import get_exe_extension
 from ..workflow import (
@@ -28,6 +28,7 @@ from ..workflow import (
     manifest_is_communication,
     manifest_is_interactive,
 )
+from ..workflow.manifest import manifest_path
 from .verify_fingerprint import (
     _VERIFY_CONCURRENCY,
     _tv_facade_attr,
@@ -283,7 +284,6 @@ class _VerifyWrongKillMixin(_VerifyHelpersMixin):
             )
             std_timings_map.update(measured_std)
 
-        effective_compiler = resolve_effective_compiler(None, manifest)
         wf_snapshot = get_section(problem_dir, WORKFLOW) or {}
         saved_build_plat = (
             wf_snapshot.get("build_platform")
@@ -353,7 +353,12 @@ class _VerifyWrongKillMixin(_VerifyHelpersMixin):
                     continue
                 binary_path = Path(resolved_bin)
 
-            src_rel = manifest_wrong_paths.get(wrong_name, f"solutions/{wrong_name}.cpp")
+            src_rel = manifest_wrong_paths.get(wrong_name)
+            if src_rel is None:
+                c_rel = f"solutions/{wrong_name}.c"
+                cpp_rel = f"solutions/{wrong_name}.cpp"
+                cpp_src = safe_resolve_under_root(problem_dir, cpp_rel)
+                src_rel = cpp_rel if cpp_src and os.path.isfile(cpp_src) else c_rel
             resolved_src = safe_resolve_under_root(problem_dir, src_rel)
             src_path = (
                 Path(resolved_src)
@@ -388,7 +393,10 @@ class _VerifyWrongKillMixin(_VerifyHelpersMixin):
                 else:
                     try:
                         bin_mtime = binary_path.stat().st_mtime
+                        config_path = manifest_path(problem_dir)
                         if src_path.stat().st_mtime > bin_mtime + 1e-6:
+                            needs_compile = True
+                        elif src_path.suffix == ".c" and config_path.is_file() and config_path.stat().st_mtime > bin_mtime + 1e-6:
                             needs_compile = True
                         elif any(dep.is_file() and dep.stat().st_mtime > bin_mtime + 1e-6 for dep in grader_deps):
                             needs_compile = True
@@ -402,12 +410,15 @@ class _VerifyWrongKillMixin(_VerifyHelpersMixin):
                     files_dir = os.path.join(problem_dir, "files")
                     if os.path.isdir(files_dir):
                         include_dirs.append(files_dir)
+                effective_compiler, std = native_solution_options(src_path, manifest)
+                std_options: dict[str, Any] = {"std": std} if src_path.suffix == ".c" else {}
                 comp_res = await _tv_facade_attr('compile_cpp', compile_cpp)(
                     str(src_path),
                     str(binary_path),
                     include_dirs=include_dirs,
                     extra_sources=extra_sources,
                     compiler=effective_compiler,
+                    **std_options,
                 )
                 if not comp_res.success:
                     details.append(

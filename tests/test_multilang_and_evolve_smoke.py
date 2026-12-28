@@ -64,6 +64,7 @@ def test_infer_language_and_multiplier_resolution():
 
     assert DEFAULT_TIME_LIMIT_MULTIPLIERS == {
         "cpp": 1.0,
+        "c": 1.0,
         "rust": 1.0,
         "java": 2.0,
         "pypy": 2.5,

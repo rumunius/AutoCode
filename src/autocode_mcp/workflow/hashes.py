@@ -11,7 +11,8 @@ from typing import Any
 
 from ..runtime_store import AUDIT, get_section, set_section
 from ..utils.communication_runner import safe_resolve_under_root
-from .manifest import CANONICAL_PROBLEM_FILES, load_manifest
+from .manifest import CANONICAL_PROBLEM_FILES, canonical_solution_source, load_manifest
+from .models import AutoCodeManifest
 
 DEFAULT_QUALITY_GATES: dict[str, Any] = {
     "require_stress_passed": True,
@@ -87,6 +88,8 @@ def _saved_relative_path(problem_dir: str, raw_path: Any) -> str | None:
             ".autocode/manifest.json",
             "statements/tutorial.md",
             "statements/readme.md",
+            "solutions/sol.c",
+            "solutions/brute.c",
             "solutions/sol.cpp",
             "solutions/brute.cpp",
             "files/val.cpp",
@@ -228,7 +231,7 @@ def _is_pure_recompile(
         return False, None
     if ready_flag is not None and not bool(state.get(ready_flag)):
         return False, cur
-    if rel_path in ("solutions/sol.cpp", "solutions/brute.cpp") and not _grader_deps_unchanged(
+    if rel_path in (canonical_solution_source(problem_dir, "sol"), canonical_solution_source(problem_dir, "brute")) and not _grader_deps_unchanged(
         problem_dir, state
     ):
         return False, cur
@@ -277,12 +280,30 @@ def _matches_canonical_source(
     return True
 
 
-def _sync_solution_hashes(problem_dir: str, state: dict[str, Any]) -> None:
-    """Invalidate cached build/audit/downstream gates if backing source file hashes drifted."""
-    cur_sol = _file_sha256(problem_dir, "solutions/sol.cpp")
+def _sync_solution_hashes(
+    problem_dir: str, state: dict[str, Any], manifest: AutoCodeManifest | None = None
+) -> None:
+    """Invalidate build and downstream evidence when canonical inputs change."""
+    sol_rel = canonical_solution_source(problem_dir, "sol", manifest)
+    brute_rel = canonical_solution_source(problem_dir, "brute", manifest)
+    old_config = state.get("c_solution_config")
+    c_config = {
+        key: [rel, manifest.c_standard if manifest else "c11", manifest.c_compiler if manifest else None]
+        for key, rel in (("sol", sol_rel), ("brute", brute_rel))
+        if Path(rel).suffix == ".c"
+    }
+    previous = old_config if isinstance(old_config, dict) else {}
+    sol_config_changed = previous.get("sol") != c_config.get("sol")
+    brute_config_changed = previous.get("brute") != c_config.get("brute")
+    if c_config:
+        state["c_solution_config"] = c_config
+    else:
+        state.pop("c_solution_config", None)
+    cur_sol = _file_sha256(problem_dir, sol_rel)
     sol_source_hash = state.get("sol_source_hash")
     sol_drifted = (
-        isinstance(sol_source_hash, str) and bool(sol_source_hash) and cur_sol != sol_source_hash
+        isinstance(sol_source_hash, str) and bool(sol_source_hash)
+        and (cur_sol != sol_source_hash or sol_config_changed)
     )
     if sol_drifted:
         state.update(
@@ -294,9 +315,11 @@ def _sync_solution_hashes(problem_dir: str, state: dict[str, Any]) -> None:
                 "sol_analyzed_hash": None,
                 "std_audited_hash": None,
                 "std_claimed_complexity": None,
+                "std_empirical_verified": False,
+                "std_empirical_hash": None,
             }
         )
-        _set_source_hash(state, "solutions/sol.cpp", None)
+        _set_source_hash(state, sol_rel, None)
     std_hash = state.get("std_audited_hash")
     if isinstance(std_hash, str) and std_hash and cur_sol != std_hash:
         state["std_audited"] = False
@@ -306,12 +329,12 @@ def _sync_solution_hashes(problem_dir: str, state: dict[str, Any]) -> None:
         state["solution_analyzed"] = False
         state["sol_analyzed_hash"] = None
 
-    cur_brute = _file_sha256(problem_dir, "solutions/brute.cpp")
+    cur_brute = _file_sha256(problem_dir, brute_rel)
     brute_source_hash = state.get("brute_source_hash")
     brute_drifted = (
         isinstance(brute_source_hash, str)
         and bool(brute_source_hash)
-        and cur_brute != brute_source_hash
+        and (cur_brute != brute_source_hash or brute_config_changed)
     )
     if brute_drifted:
         state.update(
@@ -320,9 +343,11 @@ def _sync_solution_hashes(problem_dir: str, state: dict[str, Any]) -> None:
                 "brute_audited": False,
                 "brute_source_hash": None,
                 "brute_audited_hash": None,
+                "brute_probed": False,
+                "brute_probed_hash": None,
             }
         )
-        _set_source_hash(state, "solutions/brute.cpp", None)
+        _set_source_hash(state, brute_rel, None)
     brute_hash = state.get("brute_audited_hash")
     if isinstance(brute_hash, str) and brute_hash and cur_brute != brute_hash:
         state["brute_audited"] = False

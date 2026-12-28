@@ -41,6 +41,13 @@ problem_create(problem_type="interactive"|"communication", protocol_mode=..., or
   -> problem_audit(mode="full") -> problem_pack_polygon(export_formats=["polygon","hydro","qoj"])
 ```
 
+## C99 and C11 Solutions
+
+- When the user requests a C standard solution, start with `problem_create(solution_language="c", c_standard="c99")` or select `"c11"` (the default). This declares `solutions/sol.c` and, in brute mode, `solutions/brute.c`.
+- Author the standard solution as ISO C. Pass its code to `solution_build(solution_type="sol", code=...)`, or save `solutions/sol.c` and build it by `source_path`. Use a standard `int main(void)`, standard headers, fixed-width types and portable format specifiers where needed. In process-based interactive or communication tasks, flush each outgoing message with `fflush(stdout)`.
+- In an existing workspace, set the target solution's `language` to `"c"` and its `path` to a `.c` file in `.autocode/manifest.json` before building. The manifest's `c_standard` applies to C solutions and `c_compiler` can select their driver. A mixed-language brute or wrong solution can declare its own language and path.
+- Use the normal analysis, audit, stress and verification tools. Author the generator, validator, checker and interactor with the existing C++20 templates. The bundled `grader_linked` scaffold requires C++; pick a process-based protocol for a C solution.
+
 ## Mandatory Gates
 
 | Gate | Requirement |

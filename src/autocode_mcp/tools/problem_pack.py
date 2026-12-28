@@ -42,6 +42,7 @@ from ..workflow import (
     manifest_uses_testlib_checker,
 )
 from ..workflow.hashes import is_statement_drifted_for_audit, is_statement_hash_drifted
+from ..workflow.manifest import canonical_solution_source
 from .base import Tool, ToolResult, input_schema_from_model
 from .problem_helpers import _LIMIT_STRATEGY_TYPES
 from .schemas import ProblemPackPolygonInput
@@ -61,9 +62,9 @@ _WRONG_SOLUTION_PREFIXES = (
 
 
 def _is_wrong_solution_filename(fname: str) -> bool:
-    if not fname.endswith(".cpp"):
+    if not fname.endswith((".cpp", ".c")):
         return False
-    return fname == "bf.cpp" or fname.startswith(_WRONG_SOLUTION_PREFIXES)
+    return fname in {"bf.cpp", "bf.c"} or fname.startswith(_WRONG_SOLUTION_PREFIXES)
 
 
 def _pack_polygon_files(problem_dir: str) -> dict[str, list[str]]:
@@ -95,7 +96,7 @@ def _pack_polygon_files(problem_dir: str) -> dict[str, list[str]]:
             results["files_copied"].append(f"{src} -> files/{src}")
 
     solutions_dir = os.path.join(problem_dir, "solutions")
-    for src in ["sol.cpp", "brute.cpp"]:
+    for src in ["sol.cpp", "brute.cpp", "sol.c", "brute.c"]:
         src_path = os.path.join(problem_dir, src)
         if os.path.exists(src_path):
             shutil.copy2(src_path, os.path.join(solutions_dir, src))
@@ -289,9 +290,17 @@ def _build_problem_xml(
     solutions = ET.SubElement(assets, "solutions")
     role_to_tag = {
         "main": "main",
-        "brute": "rejected",
+        "brute": "accepted",
         "wrong": "rejected",
         "reference": "accepted",
+    }
+    verdict_to_tag = {
+        "AC": "accepted",
+        "WA": "wrong-answer",
+        "TLE": "time-limit-exceeded",
+        "MLE": "memory-limit-exceeded",
+        "RE": "runtime-error",
+        "PE": "presentation-error",
     }
     part_sols = (
         list(manifest_model.protocol.participant_solutions)
@@ -304,8 +313,8 @@ def _build_problem_xml(
             if (
                 part_sols
                 and sol_entry.role == "main"
-                and sol_entry.path == "solutions/sol.cpp"
-                and not os.path.isfile(os.path.join(problem_dir, "solutions", "sol.cpp"))
+                and sol_entry.path in {"solutions/sol.cpp", "solutions/sol.c"}
+                and not os.path.isfile(os.path.join(problem_dir, sol_entry.path))
             ):
                 continue
             if (
@@ -313,26 +322,32 @@ def _build_problem_xml(
                 and not os.path.isfile(os.path.join(problem_dir, sol_entry.path))
             ):
                 continue
-            if sol_entry.role == "wrong" and sol_entry.expected == "pass":
-                tag = "accepted"
-            else:
-                tag = role_to_tag.get(sol_entry.role, "rejected")
+            tag = role_to_tag.get(sol_entry.role, "rejected")
+            if sol_entry.role in {"brute", "wrong"}:
+                if sol_entry.expected == "pass":
+                    tag = "accepted"
+                elif sol_entry.expected_verdict in verdict_to_tag:
+                    tag = verdict_to_tag[sol_entry.expected_verdict]
+                elif sol_entry.expected == "fail":
+                    tag = "rejected"
             sol_node = ET.SubElement(solutions, "solution", {"tag": tag})
             ET.SubElement(sol_node, "source", {"path": sol_entry.path})
             emitted_sol_paths.add(sol_entry.path)
         for part_name in part_sols:
             if is_safe_stem(part_name):
-                part_path = f"solutions/{part_name}.cpp"
+                c_path = f"solutions/{part_name}.c"
+                part_path = c_path if os.path.isfile(os.path.join(problem_dir, c_path)) else f"solutions/{part_name}.cpp"
                 if part_path not in emitted_sol_paths:
                     pnode = ET.SubElement(solutions, "solution", {"tag": "main"})
                     ET.SubElement(pnode, "source", {"path": part_path})
                     emitted_sol_paths.add(part_path)
     else:
         main = ET.SubElement(solutions, "solution", {"tag": "main"})
-        ET.SubElement(main, "source", {"path": "solutions/sol.cpp"})
-        if os.path.isfile(os.path.join(problem_dir, "solutions", "brute.cpp")):
-            rejected = ET.SubElement(solutions, "solution", {"tag": "rejected"})
-            ET.SubElement(rejected, "source", {"path": "solutions/brute.cpp"})
+        ET.SubElement(main, "source", {"path": canonical_solution_source(problem_dir, "sol")})
+        brute_rel = canonical_solution_source(problem_dir, "brute")
+        if os.path.isfile(os.path.join(problem_dir, brute_rel)):
+            accepted = ET.SubElement(solutions, "solution", {"tag": "accepted"})
+            ET.SubElement(accepted, "source", {"path": brute_rel})
 
     ET.indent(problem)
     return '<?xml version="1.0" encoding="utf-8" standalone="no"?>\n' + ET.tostring(
@@ -433,7 +448,15 @@ class ProblemPackPolygonTool(Tool):
                 actual=False,
             )
         if manifest_model is None:
-            manifest_model = default_manifest(os.path.basename(os.path.normpath(problem_dir)))
+            default_main = canonical_solution_source(problem_dir, "sol")
+            root_has_c = os.path.isfile(os.path.join(problem_dir, "sol.c"))
+            root_has_cpp = os.path.isfile(os.path.join(problem_dir, "sol.cpp"))
+            use_c = default_main.endswith(".c") or (
+                not os.path.isfile(os.path.join(problem_dir, default_main)) and root_has_c and not root_has_cpp
+            )
+            manifest_model = default_manifest(
+                os.path.basename(os.path.normpath(problem_dir)), solution_language="c" if use_c else "cpp"
+            )
 
         # 交互题与通信题允许无 .ans 文件（或由导出器忽略空/缺失 .ans）；标准题与 SPJ 强制要求成对答案文件
         if not (manifest_is_interactive(manifest_model) or manifest_is_communication(manifest_model)):
@@ -448,9 +471,13 @@ class ProblemPackPolygonTool(Tool):
                     missing_answer_inputs=missing_answers,
                 )
 
-        sol_source = os.path.join(problem_dir, "solutions", "sol.cpp")
-        root_sol_source = os.path.join(problem_dir, "sol.cpp")
-        has_main_sol = os.path.exists(sol_source) or os.path.exists(root_sol_source)
+        sol_rel = canonical_solution_source(problem_dir, "sol", manifest_model)
+        sol_source = safe_resolve_under_root(problem_dir, sol_rel)
+        root_sol_source = (
+            safe_resolve_under_root(problem_dir, os.path.basename(sol_rel))
+            if sol_rel in {"solutions/sol.cpp", "solutions/sol.c"} else None
+        )
+        has_main_sol = any(p and os.path.isfile(p) for p in (sol_source, root_sol_source))
         if (
             not has_main_sol
             and manifest_is_communication(manifest_model)
@@ -458,7 +485,11 @@ class ProblemPackPolygonTool(Tool):
             and manifest_model.protocol.participant_solutions
         ):
             resolved_parts = [
-                safe_resolve_under_root(problem_dir, f"solutions/{name}.cpp")
+                next(
+                    (p for ext in (".cpp", ".c")
+                     if (p := safe_resolve_under_root(problem_dir, f"solutions/{name}{ext}"))
+                     and os.path.isfile(p)), None,
+                )
                 for name in manifest_model.protocol.participant_solutions
                 if is_safe_stem(name)
             ]
@@ -468,7 +499,7 @@ class ProblemPackPolygonTool(Tool):
             ):
                 has_main_sol = True
         if not has_main_sol:
-            return ToolResult.fail("main solution source missing: solutions/sol.cpp")
+            return ToolResult.fail(f"main solution source missing: {sol_rel}")
 
         quality_gates_cfg = manifest_model.quality_gates
         audit_gates_cfg = manifest_model.audit_gates

@@ -22,6 +22,7 @@ from ..utils.communication_runner import (
 )
 from ..utils.compiler import (
     compile_cpp,
+    native_solution_options,
     probe_sanitizer_support_async,
     resolve_effective_compiler,
     run_binary,
@@ -399,10 +400,15 @@ class _AuditStandaloneMixin(_AuditSignalsMixin):
                     else:
                         tmp_sol = os.path.join(tmp_bin_dir, f"sol{exe_ext}")
                         sol_includes = [str(sol_src.parent), *base_includes]
+                        sol_compiler, sol_std = (
+                            native_solution_options(sol_src, manifest)
+                            if sol_src.suffix == ".c" else (compiler, "c++20")
+                        )
                         scomp = await compile_cpp(
                             str(sol_src),
                             tmp_sol,
-                            compiler=compiler,
+                            compiler=sol_compiler,
+                            std=sol_std,
                             include_dirs=sol_includes,
                             extra_sources=grader_extra_srcs,
                             use_cache=False,
@@ -521,7 +527,7 @@ class _AuditStandaloneMixin(_AuditSignalsMixin):
                         continue
                     w_src = self._safe_file(problem_path, s.path) if s.path else None
                     if w_src is not None:
-                        if s.language != "cpp" or w_src.suffix.lower() == ".py":
+                        if s.language == "python" or w_src.suffix.lower() == ".py":
                             warnings.append(
                                 {
                                     "gate": "wrong_solution_kill",
@@ -530,10 +536,15 @@ class _AuditStandaloneMixin(_AuditSignalsMixin):
                             )
                             continue
                         tmp_w = os.path.join(tmp_bin_dir, f"{s.name}{exe_ext}")
+                        wrong_compiler, wrong_std = (
+                            native_solution_options(w_src, manifest)
+                            if w_src.suffix == ".c" else (compiler, "c++20")
+                        )
                         wcomp = await compile_cpp(
                             str(w_src),
                             tmp_w,
-                            compiler=compiler,
+                            compiler=wrong_compiler,
+                            std=wrong_std,
                             include_dirs=[str(w_src.parent), *base_includes],
                             extra_sources=grader_extra_srcs,
                             use_cache=False,
@@ -724,7 +735,13 @@ class _AuditStandaloneMixin(_AuditSignalsMixin):
             picked = [in_paths[0], in_paths[len(in_paths) // 2], in_paths[-1]]
             rep_paths = list(dict.fromkeys(picked))
 
-        san_probe = await probe_sanitizer_support_async(compiler)
+        sol_compiler, sol_std = (
+            native_solution_options(sol_src, manifest) if sol_src.suffix == ".c" else (compiler, "c++20")
+        )
+        san_probe = (
+            await probe_sanitizer_support_async(sol_compiler, std=sol_std)
+            if sol_src.suffix == ".c" else await probe_sanitizer_support_async(sol_compiler)
+        )
         if not san_probe.get("available"):
             quality_signals["sanitizer_check"] = {
                 "applicable": True,
@@ -743,7 +760,8 @@ class _AuditStandaloneMixin(_AuditSignalsMixin):
         san_comp = await compile_cpp(
             str(sol_src),
             tmp_sol_san,
-            compiler=compiler,
+            compiler=sol_compiler,
+            std=sol_std,
             opt_level="O1",
             include_dirs=sol_includes,
             extra_sources=grader_extra_srcs,

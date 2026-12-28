@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from ..runtime_store import RUNTIME_DIR_NAME
+from ..utils.compiler import CStandard
 from .models import (
     AuditGates,
     AutoCodeManifest,
@@ -20,6 +21,8 @@ from .models import (
 MANIFEST_NAME = "manifest.json"
 
 CANONICAL_PROBLEM_FILES: dict[str, str] = {
+    "sol.c": "solutions/sol.c",
+    "brute.c": "solutions/brute.c",
     "sol.cpp": "solutions/sol.cpp",
     "brute.cpp": "solutions/brute.cpp",
     "val.cpp": "files/val.cpp",
@@ -47,6 +50,8 @@ def default_manifest(
     oracle_mode: OracleMode = "brute",
     time_limit_ms: int | None = None,
     memory_limit_mb: int | None = None,
+    solution_language: Literal["cpp", "c"] = "cpp",
+    c_standard: CStandard = "c11",
 ) -> AutoCodeManifest:
     if problem_type is not None and interactive and problem_type != "interactive":
         raise ValueError(
@@ -77,12 +82,14 @@ def default_manifest(
             header_file="files/problem.h" if mode == "grader_linked" else None,
         )
 
+    if solution_language == "c" and protocol is not None and protocol.mode == "grader_linked":
+        raise ValueError("The built-in grader_linked scaffold requires C++; use a process-based protocol for C")
     solutions = [
-        SolutionEntry(name="sol", role="main", language="cpp", path="solutions/sol.cpp"),
+        SolutionEntry(name="sol", role="main", language=solution_language, path=f"solutions/sol.{solution_language}"),
     ]
     if oracle_mode == "brute":
         solutions.append(
-            SolutionEntry(name="brute", role="brute", language="cpp", path="solutions/brute.cpp")
+            SolutionEntry(name="brute", role="brute", language=solution_language, path=f"solutions/brute.{solution_language}")
         )
 
     quality_gates = QualityGates(
@@ -115,6 +122,7 @@ def default_manifest(
         quality_gates=quality_gates,
         audit_gates=audit_gates,
         solutions=solutions,
+        c_standard=c_standard,
         **manifest_kwargs,
         case_plan=[
             CasePlanItem(
@@ -147,6 +155,31 @@ def default_manifest(
             ),
         ],
     )
+
+
+def canonical_solution_source(
+    problem_dir: str,
+    solution_type: Literal["sol", "brute"],
+    manifest: AutoCodeManifest | None = None,
+) -> str:
+    """Resolve the main or brute source used by the workflow, including legacy C++ layouts."""
+    if manifest is None:
+        try:
+            manifest = load_manifest(problem_dir)
+        except (OSError, ValueError):
+            manifest = None
+    role = "main" if solution_type == "sol" else "brute"
+    cpp_path = f"solutions/{solution_type}.cpp"
+    c_path = f"solutions/{solution_type}.c"
+    if manifest is not None:
+        for entry in manifest.solutions:
+            if entry.role == role:
+                if entry.language == "c" or Path(entry.path).suffix == ".c":
+                    return entry.path.replace("\\", "/")
+                return cpp_path
+    if not (Path(problem_dir) / cpp_path).is_file() and (Path(problem_dir) / c_path).is_file():
+        return c_path
+    return cpp_path
 
 
 def manifest_problem_type(manifest: AutoCodeManifest | None) -> ProblemType:

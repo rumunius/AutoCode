@@ -54,9 +54,9 @@ _DEFAULT_TIME_MULTIPLIER = 5.0
 
 
 def _is_wrong_solution_filename(fname: str) -> bool:
-    if not fname.endswith((".cpp", ".py", ".java", ".rs")):
+    if not fname.endswith((".cpp", ".c", ".py", ".java", ".rs")):
         return False
-    return fname == "bf.cpp" or fname.startswith(_WRONG_SOLUTION_PREFIXES)
+    return fname in {"bf.cpp", "bf.c"} or fname.startswith(_WRONG_SOLUTION_PREFIXES)
 
 
 def _resolve_kattis_time_multiplier(manifest: AutoCodeManifest) -> float:
@@ -412,6 +412,8 @@ def export_icpc_kattis(
                 if _copy_if_safe_file(problem_dir, norm_rel, os.path.join(accepted_dir, dst_name)):
                     exported_files.append(f"submissions/accepted/{dst_name}")
                     seen_rel_paths.add(norm_rel)
+                else:
+                    used_acc.discard(dst_name)
             elif bucket == "time_limit_exceeded":
                 os.makedirs(tle_dir, exist_ok=True)
                 dst_name = _unique_dest_name(used_tle, base_name)
@@ -449,10 +451,10 @@ def export_icpc_kattis(
                 if is_safe_stem(part_name):
                     _stage_solution(f"solutions/{part_name}.cpp", "accepted")
 
-        if not used_acc:
-            _stage_solution("solutions/sol.cpp", "accepted")
-            if not used_acc:
-                _stage_solution("sol.cpp", "accepted")
+        for fallback in ("solutions/sol.cpp", "solutions/sol.c", "sol.cpp", "sol.c"):
+            if used_acc:
+                break
+            _stage_solution(fallback, "accepted")
 
         sols_dir = os.path.join(problem_dir, "solutions")
         if os.path.isdir(sols_dir) and not os.path.islink(sols_dir):

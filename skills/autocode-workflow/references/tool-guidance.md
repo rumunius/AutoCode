@@ -30,8 +30,10 @@ Do not infer problem readiness from file presence alone; rely on structured tool
 
 Build `sol` before `brute`.
 
+- For a C solution, build a `.c` source or pass `language="c"` with inline code. Start a C workspace with `problem_create(solution_language="c", c_standard="c99"|"c11")`, or declare the C path and language in the existing manifest. `c_standard` defaults to `c11`. `c_compiler` overrides C driver discovery (`gcc`, `clang`, `cc`); `compiler` in the manifest still configures the C++ toolchain.
+
 - On macOS, default `g++` is Apple Clang and does not support `<bits/stdc++.h>`. Prefer standard C++20 headers (`<iostream>`, `<vector>`, `<algorithm>`, etc.) or set `"compiler": "g++-14"` in `.autocode/manifest.json` (`problem_create` and `solution_build` surface Apple Clang warnings automatically).
-- Rebuilding `sol.cpp` uses SHA-256 hash-based gate invalidation: it invalidates `solution_analyze` / `solution_audit_std` without unnecessarily resetting `solution_audit_brute` when `brute.cpp` is unchanged.
+- Rebuilding the main solution uses SHA-256 hash-based gate invalidation: it invalidates `solution_analyze` / `solution_audit_std` without unnecessarily resetting `solution_audit_brute` when the brute source is unchanged.
 - For non-trivial problems, `brute` must be independent enough to act as a reliable oracle; if it mirrors `sol`, flag the risk in `solution_audit_brute`.
 - Before implementing `brute`, run a quick paper counterexample check verifying direct constraint simulation without simplifying mandatory selection rules.
 
@@ -40,7 +42,7 @@ Build `sol` before `brute`.
 - `solution_analyze`: estimates time/space complexity, risk notes, and recommended stress profiles.
 - `solution_audit_std`: checks claimed vs static/empirical complexity and constraint mismatches (`complexity_conflict` warnings when estimates disagree).
 - `solution_audit_brute`: verifies brute suitability as a stress oracle (runs a small-scale stepped probe with `RLIMIT_CORE=0` when binaries exist, hard-failing on crashes/OOM and auto-clamping `recommended_stress_params.n_max` on timeout).
-- Re-running `solution_analyze`, `solution_audit_std`, or `solution_audit_brute` **after `generator_build`** with unchanged canonical `sol.cpp` / `brute.cpp` SHA-256 executes dynamic empirical complexity fitting (`std_empirical_verified`) and `_probe_brute_small_scale` (`brute_probed`) **without** resetting `std_audited`, `brute_audited`, `validator_ready`, `generator_built`, `checker_ready`, `interactor_ready`, or `stress_passed` (failing closed on probe failure). Inspect `dynamic_probe` (`ran` vs `pending_binaries`).
+- Re-running `solution_analyze`, `solution_audit_std`, or `solution_audit_brute` **after `generator_build`** with unchanged canonical solution source SHA-256 executes dynamic empirical complexity fitting (`std_empirical_verified`) and `_probe_brute_small_scale` (`brute_probed`) **without** resetting `std_audited`, `brute_audited`, `validator_ready`, `generator_built`, `checker_ready`, `interactor_ready`, or `stress_passed` (failing closed on probe failure). Inspect `dynamic_probe` (`ran` vs `pending_binaries`).
 
 ## `validator_build`
 

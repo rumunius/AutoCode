@@ -88,7 +88,7 @@ class _AuditSignalsMixin(_AuditDiscoveryMixin):
         root_resolved = problem_path.resolve()
         flagged_rels: list[str] = []
         for src in cand_paths:
-            if src.suffix.lower() not in {".cpp", ".cc", ".cxx", ".h", ".hpp"}:
+            if src.suffix.lower() not in {".c", ".cpp", ".cc", ".cxx", ".h", ".hpp"}:
                 continue
             try:
                 if src.stat().st_size > 2 * 1024 * 1024:
@@ -757,9 +757,11 @@ class _AuditSignalsMixin(_AuditDiscoveryMixin):
         if not is_safe_stem(name):
             return None
         candidates = (
-            (f"solutions/{name}.cpp", f"{name}.cpp", "solution/std.cpp", "solutions/std.cpp", "std.cpp")
+            (f"solutions/{name}.cpp", f"solutions/{name}.c", f"{name}.cpp", f"{name}.c",
+             "solution/std.cpp", "solution/std.c", "solutions/std.cpp", "solutions/std.c", "std.cpp", "std.c")
             if name == "sol"
-            else (f"solutions/{name}.cpp", f"solution/{name}.cpp", f"{name}.cpp")
+            else (f"solutions/{name}.cpp", f"solutions/{name}.c", f"solution/{name}.cpp",
+                  f"solution/{name}.c", f"{name}.cpp", f"{name}.c")
         )
         for rel in candidates:
             found = self._safe_file(problem_path, rel)

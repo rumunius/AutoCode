@@ -69,7 +69,7 @@ flowchart LR
 
 ### 前置环境
 
-**Python 3.10+** · **[uv](https://docs.astral.sh/uv/)** · **支持 C++20 的 `g++`**（推荐 GCC 10+；`testlib.h` 与 `jngen.h` 已内置，无需额外下载）。
+**Python 3.10+** · **[uv](https://docs.astral.sh/uv/)** · **支持 C++20 的 `g++`**（推荐 GCC 10+；`testlib.h` 与 `jngen.h` 已内置，无需额外下载）。编写 C99/C11 解法时，还需在 PATH 安装 MinGW-w64 GCC（Windows）、GCC 或 Clang，详见[参考文档](docs/REFERENCE.md#c99c11-解法)。
 
 ### 安装客户端插件
 

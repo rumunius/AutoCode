@@ -94,6 +94,7 @@ def load_workflow_state(problem_dir: str) -> dict[str, Any]:
     try:
         manifest = load_manifest(problem_dir)
     except (OSError, ValueError) as exc:
+        manifest = None
         state["manifest_error"] = str(exc)
     else:
         state.pop("manifest_error", None)
@@ -103,7 +104,7 @@ def load_workflow_state(problem_dir: str) -> dict[str, Any]:
             state["protocol_mode"] = manifest.protocol.mode if manifest.protocol else None
             state["interactive"] = bool(manifest.interactive)
             state["quality_gates"] = manifest.quality_gates.model_dump(mode="json")
-    _sync_solution_hashes(problem_dir, state)
+    _sync_solution_hashes(problem_dir, state, manifest)
     return state
 
 

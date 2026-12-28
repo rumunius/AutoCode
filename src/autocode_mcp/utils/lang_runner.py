@@ -13,14 +13,22 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from .compiler import CompileResult, RunResult, _run_process, compile_cpp
+from .compiler import (
+    C_STANDARDS,
+    CompileResult,
+    RunResult,
+    _run_process,
+    compile_cpp,
+    resolve_c_compiler,
+)
 from .platform import get_exe_extension
 from .sandbox import build_runner_ro_paths, get_active_sandbox_executor, resolve_wrapped_invocation
 
-SupportedLanguage = Literal["cpp", "python", "pypy", "rust", "java"]
+SupportedLanguage = Literal["cpp", "c", "python", "pypy", "rust", "java"]
 
 SUPPORTED_LANGUAGES: tuple[SupportedLanguage, ...] = (
     "cpp",
+    "c",
     "python",
     "pypy",
     "rust",
@@ -29,6 +37,7 @@ SUPPORTED_LANGUAGES: tuple[SupportedLanguage, ...] = (
 
 DEFAULT_TIME_LIMIT_MULTIPLIERS: dict[str, float] = {
     "cpp": 1.0,
+    "c": 1.0,
     "rust": 1.0,
     "java": 2.0,
     "pypy": 2.5,
@@ -38,6 +47,7 @@ DEFAULT_TIME_LIMIT_MULTIPLIERS: dict[str, float] = {
 _LANGUAGE_ALIASES: dict[str, SupportedLanguage] = {
     "cpp": "cpp",
     "c++": "cpp",
+    "c": "c",
     "python": "python",
     "python3": "python",
     "py": "python",
@@ -51,6 +61,7 @@ _LANGUAGE_ALIASES: dict[str, SupportedLanguage] = {
 
 _EXTENSION_TO_LANGUAGE: dict[str, SupportedLanguage] = {
     ".cpp": "cpp",
+    ".c": "c",
     ".cc": "cpp",
     ".cxx": "cpp",
     ".c++": "cpp",
@@ -120,8 +131,8 @@ def normalize_language(language: str) -> SupportedLanguage:
 def infer_language_from_path(path: str | os.PathLike[str]) -> SupportedLanguage | None:
     """Infer canonical language from a file extension, or return None if unrecognized."""
     raw = _validate_safe_path_str(path, "path")
-    suffix = Path(raw).suffix.lower()
-    return _EXTENSION_TO_LANGUAGE.get(suffix)
+    suffix = Path(raw).suffix
+    return "cpp" if suffix == ".C" else _EXTENSION_TO_LANGUAGE.get(suffix.lower())
 
 
 def _extract_manifest_multipliers(manifest: Any | None) -> Mapping[Any, Any] | None:
@@ -213,6 +224,8 @@ def resolve_runtime_executable(
     if compiler is not None and compiler.strip():
         cleaned = _validate_safe_executable_spec(compiler, "compiler")
         return _find_executable((cleaned,))
+    if canonical == "c":
+        return _find_executable((resolve_c_compiler(),))
     if canonical == "cpp":
         return _find_executable(("g++", "clang++", "c++"))
     if canonical == "python":
@@ -383,7 +396,7 @@ async def compile_or_prepare(
     language: str | None = None,
     timeout: int = 30,
     compiler: str | None = None,
-    std: str = "c++20",
+    std: str | None = None,
     opt_level: str = "O2",
     include_dirs: list[str] | None = None,
     extra_sources: list[str] | None = None,
@@ -408,7 +421,9 @@ async def compile_or_prepare(
         inferred = infer_language_from_path(abs_src)
         eff_lang = inferred if inferred is not None else "cpp"
 
-    if eff_lang == "cpp":
+    if eff_lang in {"c", "cpp"}:
+        if eff_lang == "c" and std is not None and std not in C_STANDARDS:
+            return CompileResult(success=False, error=f"Unsupported C standard: {std!r}; use c99 or c11")
         target_bin = binary_path
         if not target_bin:
             target_bin = f"{os.path.splitext(abs_src)[0]}{get_exe_extension()}"
@@ -416,8 +431,8 @@ async def compile_or_prepare(
             abs_src,
             target_bin,
             timeout=timeout,
-            compiler=compiler or "g++",
-            std=std,
+            compiler=(compiler or resolve_c_compiler()) if eff_lang == "c" else (compiler or "g++"),
+            std=std or ("c11" if eff_lang == "c" else "c++20"),
             opt_level=opt_level,
             include_dirs=include_dirs,
             extra_sources=extra_sources,

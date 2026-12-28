@@ -106,10 +106,13 @@ class SandboxConfig(BaseModel):
         return cleaned
 
 
+SolutionLanguage = Literal["c", "cpp", "python"]
+
+
 class SolutionEntry(BaseModel):
     name: str
     role: Literal["main", "brute", "reference", "wrong"]
-    language: Literal["cpp", "python"] = "cpp"
+    language: SolutionLanguage = "cpp"
     path: str
     expected: Literal["pass", "fail"] | None = None
     expected_verdict: ExpectedVerdict | None = None
@@ -128,15 +131,17 @@ class SolutionEntry(BaseModel):
         return str(res)
 
 
-def validate_executable_solution_language(entry: SolutionEntry | str) -> Literal["cpp", "python"]:
+def validate_executable_solution_language(entry: SolutionEntry | str) -> SolutionLanguage:
     """Validate that a solution entry targets a supported executable runtime language."""
     lang = entry.language if isinstance(entry, SolutionEntry) else str(entry).strip().lower()
+    if lang == "c":
+        return "c"
     if lang == "cpp":
         return "cpp"
     if lang == "python":
         return "python"
     raise ValueError(
-        f"Unsupported executable solution language: {lang!r} (supported: 'cpp', 'python')"
+        f"Unsupported executable solution language: {lang!r} (supported: 'c', 'cpp', 'python')"
     )
 
 
@@ -423,6 +428,8 @@ class AutoCodeManifest(BaseModel):
         default=None,
         description="可选自定义 C++ 编译器路径或命令（如 g++-14 / /opt/homebrew/bin/g++-14）；缺省为 g++",
     )
+    c_standard: Literal["c99", "c11"] = "c11"
+    c_compiler: str | None = Field(default=None, description="C compiler command or absolute path")
     statement_path: str = "statements/README.md"
     tutorial_path: str = "statements/tutorial.md"
     constraints: dict[str, Any] = Field(default_factory=dict)
@@ -463,6 +470,15 @@ class AutoCodeManifest(BaseModel):
                 )
             out[raw_key.strip()] = mult
         return out
+
+    @field_validator("c_compiler", mode="before")
+    @classmethod
+    def validate_c_compiler(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        from ..utils.compiler import validate_compiler_spec
+
+        return validate_compiler_spec(value, c_mode=True)
 
     @field_validator("compiler", mode="before")
     @classmethod
